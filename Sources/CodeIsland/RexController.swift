@@ -69,14 +69,17 @@ enum RexController {
             return run(["focus", "-s", identity.blockId, identity.blockId], timeout: 5) != nil
                 || run(["focus", identity.blockId], timeout: 5) != nil
         }
+        let windowId = (inspected["block"] as? [String: Any])?["window_id"] as? String
 
         // Most server commands only change shared state; the app keeps showing
         // whichever session it last selected. Select the one holding this block
         // through the app client before focusing its window and pane.
+        // `session.select` without `window_id` shows whichever tab that
+        // session had open, which is the "only opens the current window" case.
         if let client = appClient(from: run(["client", "ls", "--json"], timeout: 2)) {
-            _ = run([
-                "-C", client, "do", "session.select", "session_id=\(sessionId)",
-            ], timeout: 2)
+            var select = ["-C", client, "do", "session.select", "session_id=\(sessionId)"]
+            if let windowId, !windowId.isEmpty { select.append("window_id=\(windowId)") }
+            _ = run(select, timeout: 2)
         }
         return run(["focus", "-s", sessionId, identity.blockId], timeout: 5) != nil
     }

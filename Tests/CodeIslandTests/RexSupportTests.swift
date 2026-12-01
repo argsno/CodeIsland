@@ -136,7 +136,8 @@ final class RexSupportTests: XCTestCase {
         ])
         XCTAssertEqual(calls[2].args, [
             "-S", "unix:///Users/me/Library/Application%20Support/rex/server.sock",
-            "-C", "client:app", "do", "session.select", "session_id=session:1",
+            "-C", "client:app", "do", "session.select",
+            "session_id=session:1", "window_id=window:1",
         ])
         XCTAssertEqual(calls[3].args, [
             "-S", "unix:///Users/me/Library/Application%20Support/rex/server.sock",
@@ -245,7 +246,7 @@ final class RexSupportTests: XCTestCase {
 
     private static func rexReply(for args: [String]) -> Data {
         if args.contains("block") {
-            return Data(#"{"session_id":"session:1"}"#.utf8)
+            return Data(#"{"session_id":"session:1","block":{"window_id":"window:1"}}"#.utf8)
         }
         if args.contains("client") {
             return Data(#"{"clients":[{"client_id":"client:app","connection_state":"connected","info":{"kind":"app","name":"Rex"}}]}"#.utf8)
