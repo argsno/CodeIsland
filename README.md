@@ -293,6 +293,8 @@ Append this to `$DSH_HOME/profiles/desktop/cordis.patch.yml` (`~/.dsh/profiles/d
 
 Replace `<uid>` with the output of `id -u`. For another DSH profile, use that profile name in both the install command and the patch path. Start CodeIsland before DSH: approvals are answered on the island, and events with no listener are dropped. CodeIsland detects DSH through `~/.dsh` (or `$DSH_HOME`) but cannot verify that the plugin is installed.
 
+Clicking a DSH card brings DeepSeek Harness Desktop forward. When DSH has recorded the session's title in its projection cache, CodeIsland also asks the Desktop sidebar to search for it and open the matching session; DSH exposes no session deep link, so that last step is best-effort and depends on its Accessibility tree.
+
 </details>
 
 <details>
