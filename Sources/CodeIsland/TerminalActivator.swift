@@ -149,7 +149,7 @@ struct TerminalActivator {
         // DeepSeek Harness Desktop owns the conversation; the plugin forwards
         // no terminal env, so terminal matching would raise an unrelated app.
         if DshController.shouldRoute(session) {
-            DshController.activate(session: session, sessionId: sessionId)
+            DshController.activate()
             return
         }
         if allowHerdr && activateHerdrIfAvailable(session: session, sessionId: sessionId) {
