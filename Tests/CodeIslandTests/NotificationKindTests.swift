@@ -113,6 +113,57 @@ final class NotificationKindTests: XCTestCase {
         XCTAssertNil(appState.sessions["dsh-idle"]?.toolDescription)
     }
 
+    /// dsh-island attaches `agent_id` to every event, equal to `session_id`.
+    /// Such a Notification is routed to handleSubagentEvent and never reaches
+    /// the idle handling above, so the card keeps spinning after the turn ends.
+    func testDshIdleNotificationWithAgentIdSettlesTheCard() throws {
+        let appState = AppState()
+        var session = SessionSnapshot()
+        session.status = .running
+        session.currentTool = "Bash"
+        session.toolDescription = "Agent status: running"
+        appState.sessions["dsh-agent-id"] = session
+
+        let event = try makeNotification(
+            sessionId: "dsh-agent-id",
+            type: nil,
+            message: "Agent status: idle",
+            source: "dsh",
+            agentId: "dsh-agent-id"
+        )
+        appState.handleEvent(event)
+
+        XCTAssertEqual(appState.sessions["dsh-agent-id"]?.status, .idle)
+        XCTAssertNil(appState.sessions["dsh-agent-id"]?.currentTool)
+        XCTAssertNil(appState.sessions["dsh-agent-id"]?.toolDescription)
+    }
+
+    /// The locally patched dsh-island forwards idle as Stop (still with the
+    /// same agent_id); that Stop must end the turn, not just retire a child.
+    func testDshIdleStopWithAgentIdSettlesTheCard() throws {
+        let appState = AppState()
+        var session = SessionSnapshot()
+        session.status = .running
+        session.currentTool = "Bash"
+        session.toolDescription = "Agent status: running"
+        appState.sessions["dsh-stop"] = session
+
+        let payload: [String: Any] = [
+            "hook_event_name": "Stop",
+            "session_id": "dsh-stop",
+            "agent_id": "dsh-stop",
+            "_source": "dsh",
+            "cwd": "/tmp/project",
+            "message": "Agent status: idle",
+        ]
+        let event = try XCTUnwrap(HookEvent(from: try JSONSerialization.data(withJSONObject: payload)))
+        appState.handleEvent(event)
+
+        XCTAssertEqual(appState.sessions["dsh-stop"]?.status, .idle)
+        XCTAssertNil(appState.sessions["dsh-stop"]?.currentTool)
+        XCTAssertNil(appState.sessions["dsh-stop"]?.toolDescription)
+    }
+
     func testAgentStatusIdleFromAnotherToolLeavesStatusAlone() throws {
         let appState = AppState()
         var session = SessionSnapshot()
@@ -136,7 +187,8 @@ final class NotificationKindTests: XCTestCase {
         sessionId: String,
         type: String?,
         message: String,
-        source: String = "codebuddy"
+        source: String = "codebuddy",
+        agentId: String? = nil
     ) throws -> HookEvent {
         var payload: [String: Any] = [
             "hook_event_name": "Notification",
@@ -145,6 +197,7 @@ final class NotificationKindTests: XCTestCase {
             "cwd": "/tmp/project",
             "message": message,
         ]
+        if let agentId { payload["agent_id"] = agentId }
         if let type { payload["notification_type"] = type }
         let data = try JSONSerialization.data(withJSONObject: payload)
         return try XCTUnwrap(HookEvent(from: data))

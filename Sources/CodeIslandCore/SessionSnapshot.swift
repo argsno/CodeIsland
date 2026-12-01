@@ -1294,8 +1294,12 @@ private func applyHookEvent(
         return effects
     }
 
+    // dsh-island tags every event with agent_id == session_id. Its end-of-turn
+    // signal must settle the card here, not retire a phantom child.
+    let isDshTurnEnd = isDshIdleEndOfTurn(event, eventName: eventName)
+
     // Route subagent-specific events
-    if let agentId = event.agentId {
+    if let agentId = event.agentId, !isDshTurnEnd {
         // Subagents and teammates share the parent's task list: their
         // TaskUpdate calls move the parent's rows too. Their own creates stay
         // off the parent card (see applySharedUpdates).
@@ -1521,6 +1525,16 @@ private func applyHookEvent(
         facts.endedTurn = true
         slots.completion = effects.count
     case "Stop":
+        // A patched dsh-island forwards idle as Stop with the same agent_id.
+        // It still means the turn ended, not that a child agent retired.
+        if isDshTurnEnd {
+            sessions[sessionId]?.status = .idle
+            sessions[sessionId]?.currentTool = nil
+            sessions[sessionId]?.toolDescription = nil
+            facts.endedTurn = true
+            slots.completion = effects.count
+            break
+        }
         // Hermes fires on_session_end at the end of every turn. A delegate_task
         // child or a scheduled job runs just one, so its turn ending is its
         // card ending.
@@ -1704,10 +1718,11 @@ private func applyHookEvent(
         }
         if QuestionPayload.from(event: event) != nil {
             sessions[sessionId]?.status = .waitingQuestion
-        } else if isDshIdleStatusNotification(event) {
+        } else if isDshTurnEnd {
             // DSH has no Stop hook; dsh-island forwards its terminal `agent/status: idle`
             // as a plain Notification, so that is the only end-of-turn signal here.
-            if sessions[sessionId]?.status == .processing {
+            if sessions[sessionId]?.status == .processing
+                || sessions[sessionId]?.status == .running {
                 sessions[sessionId]?.status = .idle
                 sessions[sessionId]?.currentTool = nil
                 sessions[sessionId]?.toolDescription = nil
@@ -2276,8 +2291,12 @@ private func firstStringFromDict(_ dict: [String: Any], keys: [String]) -> Strin
     return nil
 }
 
-private func isDshIdleStatusNotification(_ event: HookEvent) -> Bool {
-    guard SessionSnapshot.normalizedSupportedSource(event.rawJSON["_source"] as? String) == "dsh",
+/// dsh-island has no Stop hook: its terminal `agent/status: idle` arrives as a
+/// Notification (or as Stop when the local plugin patch maps it). Both forms
+/// end the turn, regardless of the `agent_id` the plugin attaches.
+private func isDshIdleEndOfTurn(_ event: HookEvent, eventName: String) -> Bool {
+    guard eventName == "Notification" || eventName == "Stop",
+          SessionSnapshot.normalizedSupportedSource(event.rawJSON["_source"] as? String) == "dsh",
           let message = firstStringFromEvent(
               event,
               keys: ["message", "text", "summary", "status", "detail"],
