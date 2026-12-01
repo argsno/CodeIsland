@@ -1698,6 +1698,16 @@ private func applyHookEvent(
         }
         if QuestionPayload.from(event: event) != nil {
             sessions[sessionId]?.status = .waitingQuestion
+        } else if isDshIdleStatusNotification(event) {
+            // DSH has no Stop hook; dsh-island forwards its terminal `agent/status: idle`
+            // as a plain Notification, so that is the only end-of-turn signal here.
+            if sessions[sessionId]?.status == .processing {
+                sessions[sessionId]?.status = .idle
+                sessions[sessionId]?.currentTool = nil
+                sessions[sessionId]?.toolDescription = nil
+                facts.endedTurn = true
+                slots.completion = effects.count
+            }
         } else {
             // Notifications that describe what the agent is waiting for. A
             // Notification cannot block (it is observe-only), so this is a
@@ -2251,6 +2261,17 @@ private func firstStringFromDict(_ dict: [String: Any], keys: [String]) -> Strin
         }
     }
     return nil
+}
+
+private func isDshIdleStatusNotification(_ event: HookEvent) -> Bool {
+    guard SessionSnapshot.normalizedSupportedSource(event.rawJSON["_source"] as? String) == "dsh",
+          let message = firstStringFromEvent(
+              event,
+              keys: ["message", "text", "summary", "status", "detail"],
+              includeNested: true
+          )
+    else { return false }
+    return message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "agent status: idle"
 }
 
 /// Lowercased `notification_type` for a Notification event, if it carries one.
