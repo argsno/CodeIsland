@@ -93,6 +93,9 @@ final class HookEventFactsTests: XCTestCase {
 
         let cursor = try reduce(["hook_event_name": "afterAgentResponse", "session_id": "cursor", "_source": "cursor", "text": "done"], &sessions).facts
         XCTAssertTrue(cursor.endedTurn)
+
+        let copilot = try reduce(["hook_event_name": "agentStop", "session_id": "copilot-agent", "_source": "copilot"], &sessions).facts
+        XCTAssertTrue(copilot.endedTurn)
     }
 
     /// A parent's Stop while one of its subagents still works keeps the card

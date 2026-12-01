@@ -285,6 +285,13 @@ final class ConfigInstallerTests: XCTestCase {
         }
     }
 
+    /// Copilot's `agentStop` fires after each turn (main agent and autopilot
+    /// review subagent alike); `sessionEnd` only fires when the CLI exits.
+    func testCopilotInstallsTheAgentStopEvent() throws {
+        let cli = try XCTUnwrap(ConfigInstaller.allCLIs.first { $0.source == "copilot" })
+        XCTAssertTrue(cli.events.contains { $0.0 == "agentStop" })
+    }
+
     /// `.flat` is Cursor's own schema and must keep its camelCase events now
     /// that `.traeIDE` no longer shares them.
     func testFlatFormatKeepsCursorEventsSeparateFromTraeIDE() throws {

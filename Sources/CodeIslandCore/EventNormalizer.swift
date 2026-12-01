@@ -27,6 +27,9 @@ public enum EventNormalizer {
         case "preToolUse":            return "PreToolUse"
         case "postToolUse":           return "PostToolUse"
         case "errorOccurred":         return "Notification"
+        // Copilot's agentStop fires once per turn for both the main agent and
+        // autopilot's review subagent; sessionEnd only fires when the CLI exits.
+        case "agentStop":              return "Stop"
         // Kiro CLI (camelCase, agent-scoped)
         case "agentSpawn":            return "SessionStart"
         case "userPromptSubmit":      return "UserPromptSubmit"

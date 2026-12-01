@@ -45,6 +45,27 @@ final class DerivedSessionStateTests: XCTestCase {
         XCTAssertEqual(EventNormalizer.normalize("TaskCancel"), "TaskRoundComplete")
     }
 
+    func testNormalizesCopilotAgentStopAsATurnEnd() throws {
+        XCTAssertEqual(EventNormalizer.normalize("agentStop"), "Stop")
+
+        var session = SessionSnapshot()
+        session.source = "copilot"
+        session.status = .running
+        session.currentTool = "grep"
+        var sessions = ["copilot-subagent": session]
+
+        let event = try decode([
+            "hook_event_name": "agentStop",
+            "session_id": "copilot-subagent",
+            "_source": "copilot",
+            "stopReason": "end_turn",
+        ])
+        _ = reduceEvent(sessions: &sessions, event: event, maxHistory: 10)
+
+        XCTAssertEqual(sessions["copilot-subagent"]?.status, .idle)
+        XCTAssertNil(sessions["copilot-subagent"]?.currentTool)
+    }
+
     func testNormalizesHermesSnakeCaseEvents() {
         // #226: Hermes (Nous Research) uses *_call / on_session_* names that diverge
         // from both Claude and the traecli snake_case set.
