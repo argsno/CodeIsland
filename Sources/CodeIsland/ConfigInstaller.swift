@@ -610,6 +610,7 @@ struct ConfigInstaller {
                 ("preToolUse", 5, false),
                 ("postToolUse", 5, true),
                 ("errorOccurred", 5, true),
+                ("agentStop", 5, true),
             ]
         ),
         // Kimi Code CLI — TOML hooks in ~/.kimi-code/config.toml (legacy: ~/.kimi).
