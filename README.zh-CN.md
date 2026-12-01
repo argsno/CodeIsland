@@ -145,7 +145,7 @@
 
 **用 kitty 的话：** 要跳到会话所在的标签页，需要 kitty 的远程控制 socket：在 `kitty.conf` 里加上 `allow_remote_control socket-only` 和 `listen_on unix:$TMPDIR/kitty-{kitty_pid}`，然后重启 kitty。没加时点击只会把 kitty 窗口提到前台——GUI 程序自己没有可供 kitty 控制的终端。
 
-**用 Rex 的话：** 点击会跳到对应的 block。hook 会带上 block id 和服务器地址，不需要额外配置。
+**用 Rex 的话：** 点击会切到对应的 session 和窗口（tab），再聚焦其中的 block。hook 会带上 block 的 id 和服务器地址，不需要额外配置。
 
 Pi 上安装 `@juicesharp/rpiv-ask-user-question` 后，它的 `ask_user_question` 问卷也能在刘海上回答：选选项、多选或自己输入，终端里的对话框随之关闭。选项的预览内容仍只在终端显示。
 

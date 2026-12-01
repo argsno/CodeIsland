@@ -42,12 +42,44 @@ enum RexController {
         isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)
     ) -> Bool {
         guard let executable = executable(for: identity, isExecutable: isExecutable) else { return false }
-        return runner(
-            executable,
-            arguments(for: identity, command: ["focus", identity.blockId]),
-            [:],
-            5
-        ) != nil
+        func run(_ command: [String], timeout: TimeInterval) -> Data? {
+            runner(executable, arguments(for: identity, command: command), [:], timeout)
+        }
+
+        // The CLI defaults to the session holding its own REX_BLOCK, so a card
+        // in another session needs the full block id as `-s` scope to resolve.
+        let inspectBlock = ["-s", identity.blockId, "block", "inspect", identity.blockId, "--json"]
+        guard let data = run(inspectBlock, timeout: 2),
+              let inspected = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let sessionId = inspected["session_id"] as? String, !sessionId.isEmpty else {
+            return run(["focus", "-s", identity.blockId, identity.blockId], timeout: 5) != nil
+                || run(["focus", identity.blockId], timeout: 5) != nil
+        }
+
+        // Most server commands only change shared state; the app keeps showing
+        // whichever session it last selected. Select the one holding this block
+        // through the app client before focusing its window and pane.
+        if let client = appClient(from: run(["client", "ls", "--json"], timeout: 2)) {
+            _ = run([
+                "-C", client, "do", "session.select", "session_id=\(sessionId)",
+            ], timeout: 2)
+        }
+        return run(["focus", "-s", sessionId, identity.blockId], timeout: 5) != nil
+    }
+
+    /// The Rex.app client attached to this server. CLI connections and remote
+    /// apps share the client list; only the local app can display a session.
+    private static func appClient(from data: Data?) -> String? {
+        guard let data,
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let clients = json["clients"] as? [[String: Any]] else { return nil }
+        return clients.first { client in
+            guard client["connection_state"] as? String == "connected",
+                  let info = client["info"] as? [String: Any],
+                  info["kind"] as? String == "app",
+                  let name = info["name"] as? String else { return false }
+            return name.caseInsensitiveCompare("Rex") == .orderedSame
+        }?["client_id"] as? String
     }
 
     static func isFocused(
@@ -58,7 +90,9 @@ enum RexController {
         guard let executable = executable(for: identity, isExecutable: isExecutable),
               let data = runner(
                 executable,
-                arguments(for: identity, command: ["block", "inspect", identity.blockId, "--json"]),
+                arguments(for: identity, command: [
+                    "-s", identity.blockId, "block", "inspect", identity.blockId, "--json",
+                ]),
                 [:],
                 2
               ),

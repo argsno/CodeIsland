@@ -60,38 +60,83 @@ final class RexSupportTests: XCTestCase {
         XCTAssertNil(RexController.identity(from: session))
     }
 
-    func testFocusTargetsTheCapturedServerAndBlock() throws {
+    func testFocusSelectsTheBlocksSessionThenItsWindow() throws {
         let directory = try temporaryRexBinDir()
         let identity = RexRoutingIdentity(
             blockId: "block:01a2306c-7743-76ed-87cf-8bdd0c18ef00",
             serverAddress: "unix:///Users/me/Library/Application%20Support/rex/server.sock",
             binDir: directory.path
         )
-        var invocation: (String, [String])?
+        var calls: [(path: String, args: [String])] = []
 
         let focused = RexController.focus(identity) { path, args, _, _ in
-            invocation = (path, args)
-            return Data()
+            calls.append((path, args))
+            return Self.rexReply(for: args)
         }
 
         XCTAssertTrue(focused)
-        XCTAssertEqual(invocation?.0, directory.appendingPathComponent("rex").path)
-        XCTAssertEqual(invocation?.1, [
+        XCTAssertEqual(calls.count, 4)
+        XCTAssertTrue(calls.allSatisfy { $0.path == directory.appendingPathComponent("rex").path })
+        XCTAssertEqual(calls[0].args, [
             "-S", "unix:///Users/me/Library/Application%20Support/rex/server.sock",
-            "focus", "block:01a2306c-7743-76ed-87cf-8bdd0c18ef00",
+            "-s", "block:01a2306c-7743-76ed-87cf-8bdd0c18ef00",
+            "block", "inspect", "block:01a2306c-7743-76ed-87cf-8bdd0c18ef00", "--json",
+        ])
+        XCTAssertEqual(calls[1].args, [
+            "-S", "unix:///Users/me/Library/Application%20Support/rex/server.sock",
+            "client", "ls", "--json",
+        ])
+        XCTAssertEqual(calls[2].args, [
+            "-S", "unix:///Users/me/Library/Application%20Support/rex/server.sock",
+            "-C", "client:app", "do", "session.select", "session_id=session:1",
+        ])
+        XCTAssertEqual(calls[3].args, [
+            "-S", "unix:///Users/me/Library/Application%20Support/rex/server.sock",
+            "focus", "-s", "session:1", "block:01a2306c-7743-76ed-87cf-8bdd0c18ef00",
         ])
     }
 
     func testFocusWithoutACapturedServerUsesTheDefaultAddress() throws {
         let directory = try temporaryRexBinDir()
         let identity = RexRoutingIdentity(blockId: "block:abc", serverAddress: nil, binDir: directory.path)
-        var args: [String]?
+        var calls: [[String]] = []
 
-        XCTAssertTrue(RexController.focus(identity) { _, passed, _, _ in
-            args = passed
-            return Data()
+        XCTAssertTrue(RexController.focus(identity) { _, args, _, _ in
+            calls.append(args)
+            return Self.rexReply(for: args)
         })
-        XCTAssertEqual(args, ["focus", "block:abc"])
+        XCTAssertEqual(calls.last, ["focus", "-s", "session:1", "block:abc"])
+    }
+
+    func testFocusFallsBackToTheBlockAloneWhenItCannotResolveASession() throws {
+        let directory = try temporaryRexBinDir()
+        let identity = RexRoutingIdentity(blockId: "block:abc", serverAddress: nil, binDir: directory.path)
+        var calls: [[String]] = []
+
+        XCTAssertTrue(RexController.focus(identity) { _, args, _, _ in
+            calls.append(args)
+            return args.contains("block") ? nil : Data()
+        })
+        XCTAssertEqual(calls, [
+            ["-s", "block:abc", "block", "inspect", "block:abc", "--json"],
+            ["focus", "-s", "block:abc", "block:abc"],
+        ])
+    }
+
+    func testClientActionIsSkippedWhenNoRexAppIsConnected() throws {
+        let directory = try temporaryRexBinDir()
+        let identity = RexRoutingIdentity(blockId: "block:abc", serverAddress: nil, binDir: directory.path)
+        var calls: [[String]] = []
+
+        XCTAssertTrue(RexController.focus(identity) { _, args, _, _ in
+            calls.append(args)
+            if args.contains("client") {
+                return Data(#"{"clients":[{"client_id":"cli:1","connection_state":"connected","info":{"kind":"cli","name":"rex"}}]}"#.utf8)
+            }
+            return Self.rexReply(for: args)
+        })
+        XCTAssertFalse(calls.contains { $0.contains("session.select") })
+        XCTAssertEqual(calls.last, ["focus", "-s", "session:1", "block:abc"])
     }
 
     func testFocusFailsWhenThereIsNoExecutable() {
@@ -128,7 +173,10 @@ final class RexSupportTests: XCTestCase {
 
         XCTAssertTrue(focused)
         XCTAssertEqual(calls.count, 2)
-        XCTAssertEqual(calls[0], ["-S", "unix:///tmp/rex.sock", "block", "inspect", "block:abc", "--json"])
+        XCTAssertEqual(calls[0], [
+            "-S", "unix:///tmp/rex.sock",
+            "-s", "block:abc", "block", "inspect", "block:abc", "--json",
+        ])
         XCTAssertEqual(calls[1], ["-S", "unix:///tmp/rex.sock", "session", "inspect", "session:1", "--json"])
     }
 
@@ -145,6 +193,16 @@ final class RexSupportTests: XCTestCase {
         XCTAssertFalse(RexController.isFocused(identity) { _, args, _, _ in
             args.contains("block") ? Data("not json".utf8) : Data(otherWindow.utf8)
         })
+    }
+
+    private static func rexReply(for args: [String]) -> Data {
+        if args.contains("block") {
+            return Data(#"{"session_id":"session:1"}"#.utf8)
+        }
+        if args.contains("client") {
+            return Data(#"{"clients":[{"client_id":"client:app","connection_state":"connected","info":{"kind":"app","name":"Rex"}}]}"#.utf8)
+        }
+        return Data()
     }
 
     private func temporaryRexBinDir() throws -> URL {
