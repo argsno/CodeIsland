@@ -146,6 +146,12 @@ struct TerminalActivator {
             HostHarnessSupport.activate(harness: harness, session: session, sessionId: sessionId)
             return
         }
+        // DeepSeek Harness Desktop owns the conversation; the plugin forwards
+        // no terminal env, so terminal matching would raise an unrelated app.
+        if DshController.shouldRoute(session) {
+            DshController.activate()
+            return
+        }
         if allowHerdr && activateHerdrIfAvailable(session: session, sessionId: sessionId) {
             return
         }

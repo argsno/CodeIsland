@@ -293,6 +293,8 @@ dsh plugin --profile desktop add github:cdxiaodong/dsh-island
 
 `<uid>` 用 `id -u` 查；其他 DSH profile 把安装命令和 patch 路径里的 `desktop` 换成对应名字即可。先启动 CodeIsland 再启动 DSH：审批由刘海处理，没有监听方时事件会被丢弃。CodeIsland 通过 `~/.dsh`（或 `$DSH_HOME`）判断 DSH 是否安装，无法检查插件是否已经配置。
 
+点击 DSH 卡片会唤起 DeepSeek Harness Desktop。DSH 没有会话级深链，所以只会聚焦其窗口，不会切换当前会话。
+
 </details>
 
 <details>
