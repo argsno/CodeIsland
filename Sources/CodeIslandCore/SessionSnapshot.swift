@@ -161,6 +161,9 @@ public struct SessionSnapshot: Sendable {
     public var herdrPaneId: String?       // Herdr pane identifier (wN:pN)
     public var herdrSocketPath: String?   // Owning Herdr server socket
     public var herdrBinaryPath: String?   // Herdr executable captured from pane env
+    public var rexBlockId: String?        // Rex pane id (REX_BLOCK), e.g. block:<uuid>
+    public var rexServer: String?         // Rex server address (REX_SERVER) that owns the pane
+    public var rexBinDir: String?         // Directory holding the Rex CLI from the pane env
     public var supersetWorkspaceId: String? // Superset workspace UUID (from SUPERSET_WORKSPACE_ID env var); presence means running inside Superset
     public var supersetPaneId: String?  // Superset pane/terminal id (from SUPERSET_PANE_ID / SUPERSET_TERMINAL_ID env var)
     /// Orca terminal handle (ORCA_TERMINAL_HANDLE) — the argument `orca terminal
@@ -984,6 +987,7 @@ public struct SessionSnapshot: Sendable {
             if lower.contains("kitty") { return "Kitty" }
             if lower.contains("alacritty") { return "Alacritty" }
             if lower.contains("wezterm") { return "WezTerm" }
+            if lower == "com.superlogical.rex" { return "Rex" }
             // IDE integrated terminals
             if lower.contains("vscode") || lower.contains("vscodium") { return "VS Code" }
             if lower == "com.trae.app" { return "Trae" }
@@ -1011,6 +1015,9 @@ public struct SessionSnapshot: Sendable {
         // way to label it correctly is its own SUPERSET_* env vars. Check before the TERM_PROGRAM
         // fallback below, otherwise it would mislabel as "Kitty". (#213)
         if supersetWorkspaceId != nil || supersetPaneId != nil { return "Superset" }
+        // Rex strips __CFBundleIdentifier from the PTY, so its own REX_BLOCK is
+        // the surviving signal when TERM_PROGRAM is missing too.
+        if rexBlockId != nil { return "Rex" }
         // Orca strips TERM_PROGRAM for Claude Agent Teams sessions, so its own
         // ORCA_* vars are the only label that survives every launch path (#302).
         if orcaTerminalHandle != nil || orcaWorktreeId != nil { return "Orca" }
@@ -1023,6 +1030,7 @@ public struct SessionSnapshot: Sendable {
         if lower.contains("warp") { return "Warp" }
         if lower.contains("alacritty") { return "Alacritty" }
         if lower.contains("kitty") { return "Kitty" }
+        if lower == "rex" { return "Rex" }
         if lower.contains("terminal") { return "Terminal" }
         return app
     }
@@ -1652,6 +1660,7 @@ private func applyHookEvent(
             sessions[sessionId]?.weztermPaneId = weztermPane
         }
         applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event)
+        applyRexRoute(into: &sessions, sessionId: sessionId, event: event)
         if let supersetWs = event.rawJSON["_superset_workspace_id"] as? String, !supersetWs.isEmpty {
             sessions[sessionId]?.supersetWorkspaceId = supersetWs
         }
@@ -1854,6 +1863,18 @@ private func applyEnvMetadata(into sessions: inout [String: SessionSnapshot], se
        let pane = env["WEZTERM_PANE"], !pane.isEmpty {
         sessions[sessionId]?.weztermPaneId = pane
     }
+    if sessions[sessionId]?.rexBlockId == nil,
+       let block = env["REX_BLOCK"], !block.isEmpty {
+        sessions[sessionId]?.rexBlockId = block
+    }
+    if sessions[sessionId]?.rexServer == nil,
+       let server = env["REX_SERVER"], !server.isEmpty {
+        sessions[sessionId]?.rexServer = server
+    }
+    if sessions[sessionId]?.rexBinDir == nil,
+       let binDir = env["REX_BIN_DIR"], !binDir.isEmpty {
+        sessions[sessionId]?.rexBinDir = binDir
+    }
     if sessions[sessionId]?.supersetWorkspaceId == nil,
        let workspace = env["SUPERSET_WORKSPACE_ID"], !workspace.isEmpty {
         sessions[sessionId]?.supersetWorkspaceId = workspace
@@ -1944,6 +1965,7 @@ public func fillMissingParentMetadataFromSubagentEvent(
     applyHookProcessId(into: &sessions, sessionId: sessionId, event: event, fillingOnly: true)
 
     applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event, fillingOnly: true)
+    applyRexRoute(into: &sessions, sessionId: sessionId, event: event, fillingOnly: true)
     // A subagent runs inside the parent's CLI, so it carries the same id.
     if sessions[sessionId]?.claudeDesktopSessionId == nil,
        let hostId = claudeDesktopSessionId(in: event) {
@@ -1983,6 +2005,30 @@ private func applyHerdrRoute(
     if let binary = event.rawJSON["_herdr_bin_path"] as? String, !binary.isEmpty,
        !fillingOnly || sessions[sessionId]?.herdrBinaryPath == nil {
         sessions[sessionId]?.herdrBinaryPath = binary
+    }
+}
+
+/// Records the Rex pane a hook runs in. `fillingOnly` keeps what the card
+/// already has, as with Herdr. A remote hook's REX_* names a pane on its own
+/// host, so it is never stored as a route this Mac can drive.
+private func applyRexRoute(
+    into sessions: inout [String: SessionSnapshot],
+    sessionId: String,
+    event: HookEvent,
+    fillingOnly: Bool = false
+) {
+    guard SubsessionRouter.remoteHostId(in: event.rawJSON) == nil else { return }
+    if let block = event.rawJSON["_rex_block"] as? String, !block.isEmpty,
+       !fillingOnly || sessions[sessionId]?.rexBlockId == nil {
+        sessions[sessionId]?.rexBlockId = block
+    }
+    if let server = event.rawJSON["_rex_server"] as? String, !server.isEmpty,
+       !fillingOnly || sessions[sessionId]?.rexServer == nil {
+        sessions[sessionId]?.rexServer = server
+    }
+    if let binDir = event.rawJSON["_rex_bin_dir"] as? String, !binDir.isEmpty,
+       !fillingOnly || sessions[sessionId]?.rexBinDir == nil {
+        sessions[sessionId]?.rexBinDir = binDir
     }
 }
 
@@ -2171,6 +2217,7 @@ public func extractMetadata(into sessions: inout [String: SessionSnapshot], sess
     if let weztermPane = event.rawJSON["_wezterm_pane"] as? String, !weztermPane.isEmpty {
         sessions[sessionId]?.weztermPaneId = weztermPane
     }
+    applyRexRoute(into: &sessions, sessionId: sessionId, event: event)
     applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event)
     // Superset workspace / pane (injected by bridge from SUPERSET_* env vars). Presence routes
     // activation to com.superset.desktop instead of the spoofed kitty TERM_PROGRAM. (#213)

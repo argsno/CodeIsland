@@ -157,6 +157,11 @@ public struct HookIntake {
         "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_NAME",
         "WEZTERM_PANE",
         "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+        // Rex exports these to every terminal it opens. REX_BLOCK names the pane
+        // to focus, REX_SERVER the server to reach (also on remote hosts), and
+        // REX_BIN_DIR the CLI shipped with the app, which is not on PATH for a
+        // GUI app launched from Finder.
+        "REX_BLOCK", "REX_SERVER", "REX_BIN_DIR",
         "SUPERSET_WORKSPACE_ID", "SUPERSET_PANE_ID", "SUPERSET_TERMINAL_ID",
         "ORCA_TERMINAL_HANDLE", "ORCA_WORKTREE_ID",
         ClaudeDesktopCodeSession.hostSessionEnvKey,
@@ -610,6 +615,19 @@ public struct HookIntake {
         // WezTerm / Kaku pane id — both forks set WEZTERM_PANE; Kaku is a WezTerm fork (bundle id fun.tw93.kaku)
         if let weztermPane = env["WEZTERM_PANE"], !weztermPane.isEmpty {
             json["_wezterm_pane"] = weztermPane
+        }
+
+        // Rex: the pane id, the server holding it, and the CLI's directory.
+        // Rex strips __CFBundleIdentifier from the PTY, so REX_BLOCK is also
+        // what identifies the terminal when the click-to-jump routes.
+        if let block = env["REX_BLOCK"], !block.isEmpty {
+            json["_rex_block"] = block
+        }
+        if let server = env["REX_SERVER"], !server.isEmpty {
+            json["_rex_server"] = server
+        }
+        if let binDir = env["REX_BIN_DIR"], !binDir.isEmpty {
+            json["_rex_bin_dir"] = binDir
         }
 
         // Herdr injects an exact pane plus owning server socket into every managed pane.

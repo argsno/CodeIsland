@@ -16,6 +16,7 @@ import CodeIslandCore
 /// - Terminal.app: TTY match on selected tab
 /// - WezTerm: CLI pane query by TTY/CWD
 /// - Kaku: same shape as WezTerm (it's a fork)
+/// - Rex: active window's focused block via the Rex CLI
 /// - Zellij: active pane id via `zellij action list-panes --json`
 /// - kitty: CLI window query by ID, over the instance's remote-control socket
 /// - tmux: active pane match
@@ -211,6 +212,9 @@ struct TerminalVisibilityDetector {
         if bid == "fun.tw93.kaku" {
             return isKakuTabActive(session)
         }
+        if bid == RexController.bundleId {
+            return isRexBlockActive(session)
+        }
         if bid.contains("wezterm") {
             return isWezTermTabActive(session)
         }
@@ -229,6 +233,7 @@ struct TerminalVisibilityDetector {
             if lower.contains("iterm") { return isITermSessionActive(session) }
             if lower == "ghostty" { return isGhosttyTabActive(session) }
             if lower == "kaku" { return isKakuTabActive(session) }
+            if lower == "rex" { return isRexBlockActive(session) }
             if lower.contains("wezterm") || lower.contains("wez") { return isWezTermTabActive(session) }
             if lower.contains("kitty") { return isKittyWindowActive(session) }
             // Don't match "terminal" here — Warp sets TERM_PROGRAM=Apple_Terminal
@@ -371,6 +376,13 @@ struct TerminalVisibilityDetector {
         }
         // No TTY — can't precisely identify tab, prefer showing notification
         return false
+    }
+
+    // MARK: - Rex
+
+    private static func isRexBlockActive(_ session: SessionSnapshot) -> Bool {
+        guard let identity = RexController.identity(from: session) else { return false }
+        return RexController.isFocused(identity)
     }
 
     // MARK: - WezTerm-family (WezTerm + Kaku)

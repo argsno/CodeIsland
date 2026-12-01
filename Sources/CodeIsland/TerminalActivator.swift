@@ -3,7 +3,7 @@ import ApplicationServices
 import CodeIslandCore
 
 /// Activates the terminal window/tab running a specific Claude Code session.
-/// Supports tab-level switching for: Ghostty, iTerm2, Terminal.app, WezTerm, kitty.
+/// Supports tab-level switching for: Ghostty, iTerm2, Terminal.app, WezTerm, kitty, Rex.
 /// Falls back to app-level activation for: Alacritty, Warp, Hyper, Tabby, Rio.
 struct TerminalActivator {
     // Internal (not private) so support tests can assert a terminal is recognized,
@@ -16,6 +16,7 @@ struct TerminalActivator {
         ("Kaku", "fun.tw93.kaku"),
         ("kitty", "net.kovidgoyal.kitty"),
         ("Alacritty", "org.alacritty"),
+        ("Rex", "com.superlogical.rex"),
         ("Terax", "app.crynta.terax"),
         ("Warp", "dev.warp.Warp-Stable"),
         ("Terminal", "com.apple.Terminal"),
@@ -30,6 +31,7 @@ struct TerminalActivator {
         "com.github.wez.wezterm",
         "fun.tw93.kaku",
         "net.kovidgoyal.kitty",
+        "com.superlogical.rex",
         "dev.warp.Warp-Stable",
         "com.apple.Terminal",
         "com.cmuxterm.app",
@@ -319,6 +321,17 @@ struct TerminalActivator {
             effectiveTty = session.tmuxClientTty  // nil when detached — intentional
         } else {
             effectiveTty = session.ttyPath
+        }
+
+        // --- Rex: focus the pane through its own CLI, not by window title ---
+        // Must come after tmux/zellij: they own the pane the user clicked.
+        // tmux switches that pane and falls through here to show its Rex block;
+        // zellij handles the whole jump itself, raising Rex as the parent app.
+        if RexController.identity(from: session) != nil
+            || session.termBundleId == RexController.bundleId
+            || lower == "rex" {
+            activateRex(session: session)
+            return
         }
 
         // --- cmux: surface-level precise jump (workspace + surface) ---
@@ -1088,6 +1101,19 @@ struct TerminalActivator {
             escaped.append(character)
         }
         return escaped
+    }
+
+    // MARK: - Rex (CLI: rex -S <server> focus <block>)
+
+    private static func activateRex(session: SessionSnapshot) {
+        // `rex focus` selects the right window but leaves the app behind
+        // whatever was in front, so raise Rex separately. openApplication
+        // also handles a minimized window or one on another Space.
+        activateByBundleId(RexController.bundleId)
+        guard let identity = RexController.identity(from: session) else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = RexController.focus(identity)
+        }
     }
 
     // MARK: - Orca (CLI: orca terminal switch)

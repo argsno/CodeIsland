@@ -1,0 +1,124 @@
+import Foundation
+import CodeIslandCore
+
+/// The Rex pane a session runs in, plus how to reach its server from this Mac.
+struct RexRoutingIdentity: Equatable {
+    let blockId: String
+    let serverAddress: String?
+    let binDir: String?
+}
+
+/// Drives the Rex CLI to focus the pane behind a session card and to check
+/// whether that pane is the one in front. Rex is a server-backed multiplexer:
+/// `REX_BLOCK` names the pane, `REX_SERVER` names the server (which may be on
+/// another machine), and the CLI lives inside the app's support folder rather
+/// than on the PATH a GUI app inherits.
+enum RexController {
+    typealias Runner = (
+        _ path: String,
+        _ args: [String],
+        _ env: [String: String],
+        _ timeout: TimeInterval
+    ) -> Data?
+
+    static let bundleId = "com.superlogical.rex"
+
+    /// A remote pane belongs to the Rex server on that host; no CLI here can
+    /// focus it, so the route is dropped rather than aimed at the local server.
+    static func identity(from session: SessionSnapshot) -> RexRoutingIdentity? {
+        guard !session.isRemote,
+              let block = trimmed(session.rexBlockId),
+              block.hasPrefix("block:") else { return nil }
+        return RexRoutingIdentity(
+            blockId: block,
+            serverAddress: trimmed(session.rexServer),
+            binDir: trimmed(session.rexBinDir)
+        )
+    }
+
+    static func focus(
+        _ identity: RexRoutingIdentity,
+        runner: Runner = productionRunner,
+        isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)
+    ) -> Bool {
+        guard let executable = executable(for: identity, isExecutable: isExecutable) else { return false }
+        return runner(
+            executable,
+            arguments(for: identity, command: ["focus", identity.blockId]),
+            [:],
+            5
+        ) != nil
+    }
+
+    static func isFocused(
+        _ identity: RexRoutingIdentity,
+        runner: Runner = productionRunner,
+        isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)
+    ) -> Bool {
+        guard let executable = executable(for: identity, isExecutable: isExecutable),
+              let data = runner(
+                executable,
+                arguments(for: identity, command: ["block", "inspect", identity.blockId, "--json"]),
+                [:],
+                2
+              ),
+              let inspected = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let sessionId = inspected["session_id"] as? String, !sessionId.isEmpty,
+              let sessionData = runner(
+                executable,
+                arguments(for: identity, command: ["session", "inspect", sessionId, "--json"]),
+                [:],
+                2
+              ),
+              let session = (try? JSONSerialization.jsonObject(with: sessionData)) as? [String: Any],
+              let activeWindowId = session["active_window_id"] as? String,
+              let windows = session["windows"] as? [[String: Any]] else { return false }
+
+        return windows.contains { window in
+            (window["window_id"] as? String) == activeWindowId
+                && (window["focused_block_id"] as? String) == identity.blockId
+        }
+    }
+
+    /// The CLI the hook ran in is the right version for its server, so prefer
+    /// the directory it exported. The app keeps a `Current` symlink as a
+    /// fallback for cards restored from a session before that value existed.
+    static func executable(
+        for identity: RexRoutingIdentity,
+        isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)
+    ) -> String? {
+        if let binDir = identity.binDir, binDir.hasPrefix("/") {
+            let captured = (binDir as NSString).appendingPathComponent("rex")
+            if isExecutable(captured) { return captured }
+        }
+        return [
+            NSHomeDirectory() + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+            "/opt/homebrew/bin/rex",
+            "/usr/local/bin/rex",
+            "/usr/bin/rex",
+        ].first(where: isExecutable)
+    }
+
+    private static func arguments(for identity: RexRoutingIdentity, command: [String]) -> [String] {
+        var args: [String] = []
+        if let server = identity.serverAddress, !server.isEmpty {
+            args += ["-S", server]
+        }
+        return args + command
+    }
+
+    private static func trimmed(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    private static func productionRunner(
+        path: String,
+        args: [String],
+        env: [String: String],
+        timeout: TimeInterval
+    ) -> Data? {
+        ProcessRunner.run(path: path, args: args, env: env, timeout: timeout)
+    }
+}
