@@ -1,5 +1,5 @@
 // CodeIsland OpenClaw plugin
-// version: v2
+// version: v3
 
 /**
  * @fileoverview CodeIsland Integration Plugin for OpenClaw (openclaw.ai).
@@ -103,6 +103,9 @@ const ENV_KEYS = [
   "ZELLIJ_PANE_ID",
   "ZELLIJ_SESSION_NAME",
   "WEZTERM_PANE",
+  "REX_BLOCK",
+  "REX_SERVER",
+  "REX_BIN_DIR",
   "__CFBundleIdentifier",
 ] as const;
 

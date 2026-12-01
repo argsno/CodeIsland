@@ -145,6 +145,8 @@ It works with **30+ AI coding tools**, installs its hooks for you, and keeps eve
 
 **Using kitty?** Switching to the session's tab needs kitty's remote control socket: add `allow_remote_control socket-only` and `listen_on unix:$TMPDIR/kitty-{kitty_pid}` to `kitty.conf`, then restart kitty. Without them a click only brings kitty forward — a GUI app has no terminal of its own to control kitty through.
 
+**Using Rex?** A click selects the Rex session and window (tab) holding that block, then focuses the block. The hook carries the block id and server address, so no configuration is needed.
+
 On Pi, the `ask_user_question` tool from `@juicesharp/rpiv-ask-user-question` is answered on the island too: pick options, tick several, or type your own answer there, and the terminal dialog closes. Its option previews stay in the terminal.
 
 **Several accounts?** Register extra Claude Code, Codex and Grok config directories (e.g. a second `CLAUDE_CONFIG_DIR`) in **Settings → Hooks**; each gets its own hooks and status, and sessions, transcripts and usage cover all of them.
