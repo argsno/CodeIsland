@@ -6,6 +6,7 @@ import CodeIslandCore
 /// the agent is waiting for. CodeIsland used to ignore it entirely, which cost it
 /// both ways: boot-time auth chatter minted a phantom card (#288), and a real
 /// "waiting for your permission" left the card spinning on thinking (#290).
+/// DSH has no Stop hook, so its idle status arrives as a plain Notification too.
 @MainActor
 final class NotificationKindTests: XCTestCase {
 
@@ -91,17 +92,60 @@ final class NotificationKindTests: XCTestCase {
         XCTAssertEqual(appState.sessions["cb-unknown"]?.status, .processing)
     }
 
+    func testDshIdleStatusNotificationSettlesTheCard() throws {
+        let appState = AppState()
+        var session = SessionSnapshot()
+        session.status = .processing
+        session.currentTool = "Bash"
+        session.toolDescription = "Agent status: running"
+        appState.sessions["dsh-idle"] = session
+
+        let event = try makeNotification(
+            sessionId: "dsh-idle",
+            type: nil,
+            message: "Agent status: idle",
+            source: "dsh"
+        )
+        appState.handleEvent(event)
+
+        XCTAssertEqual(appState.sessions["dsh-idle"]?.status, .idle)
+        XCTAssertNil(appState.sessions["dsh-idle"]?.currentTool)
+        XCTAssertNil(appState.sessions["dsh-idle"]?.toolDescription)
+    }
+
+    func testAgentStatusIdleFromAnotherToolLeavesStatusAlone() throws {
+        let appState = AppState()
+        var session = SessionSnapshot()
+        session.status = .processing
+        appState.sessions["other-idle"] = session
+
+        let event = try makeNotification(
+            sessionId: "other-idle",
+            type: nil,
+            message: "Agent status: idle",
+            source: "codebuddy"
+        )
+        appState.handleEvent(event)
+
+        XCTAssertEqual(appState.sessions["other-idle"]?.status, .processing)
+    }
+
     // MARK: - Helpers
 
-    private func makeNotification(sessionId: String, type: String, message: String) throws -> HookEvent {
-        let payload: [String: Any] = [
+    private func makeNotification(
+        sessionId: String,
+        type: String?,
+        message: String,
+        source: String = "codebuddy"
+    ) throws -> HookEvent {
+        var payload: [String: Any] = [
             "hook_event_name": "Notification",
             "session_id": sessionId,
-            "_source": "codebuddy",
+            "_source": source,
             "cwd": "/tmp/project",
             "message": message,
-            "notification_type": type,
         ]
+        if let type { payload["notification_type"] = type }
         let data = try JSONSerialization.data(withJSONObject: payload)
         return try XCTUnwrap(HookEvent(from: data))
     }
