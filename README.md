@@ -143,6 +143,10 @@ It works with **30+ AI coding tools**, installs its hooks for you, and keeps eve
 
 **Also covered:** Trae CN, Trae CLI / Trae CLI Next, Qoder CN, Qoder App, QoderWork and Qoder CLI, Cursor CLI, CodeBuddy CN, Claude Desktop (Code tab, and [Cowork](#cowork)), ZCode — plus any tool with Claude-style hooks, added as a **custom CLI** in Settings → Hooks.
 
+**Using kitty?** Switching to the session's tab needs kitty's remote control socket: add `allow_remote_control socket-only` and `listen_on unix:$TMPDIR/kitty-{kitty_pid}` to `kitty.conf`, then restart kitty. Without them a click only brings kitty forward — a GUI app has no terminal of its own to control kitty through.
+
+On Pi, the `ask_user_question` tool from `@juicesharp/rpiv-ask-user-question` is answered on the island too: pick options, tick several, or type your own answer there, and the terminal dialog closes. Its option previews stay in the terminal.
+
 **Several accounts?** Register extra Claude Code, Codex and Grok config directories (e.g. a second `CLAUDE_CONFIG_DIR`) in **Settings → Hooks**; each gets its own hooks and status, and sessions, transcripts and usage cover all of them.
 
 **Knows where it runs:** sessions inside **tmux**, **zellij**, **Herdr** or **T3 Code** get a chip next to the terminal badge, and click-to-jump goes to the right pane or thread.
@@ -346,7 +350,7 @@ CodeIsland installs lightweight hooks into each tool's own config. When the tool
 | Page | What's there |
 |------|--------------|
 | **General** | Language, launch at login, display selection |
-| **Behavior** | Auto-expand (approvals and questions separately), hover delay, smart suppress, completion style, follow-up reminders, session cleanup, silence rules, auto-approve, push notifications, webhook |
+| **Behavior** | Auto-expand (approvals and questions separately), hover delay, smart suppress, completion style, follow-up reminders, session cleanup, keep Mac awake while an agent is working, silence rules, auto-approve, push notifications, webhook |
 | **Appearance** | Panel size, notch width, font size, reply lines, open/close speed, project name, git branch, task progress, session recap, model label, usage stats, plan limits |
 | **Mascots** | Preview every character and its animations |
 | **Sound** | 8-bit sounds per event, volume, quiet hours, mute while away |

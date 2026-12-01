@@ -143,6 +143,10 @@
 
 **同样支持：** Trae CN、Trae CLI / Trae CLI Next、Qoder CN、Qoder App、QoderWork 与 Qoder CLI、Cursor CLI、CodeBuddy CN、Claude Desktop（Code 标签页与 [Cowork](#cowork)）、ZCode。其他使用 Claude 风格 hook 的工具，可以在 设置 → Hooks 里添加为**自定义 CLI**。
 
+**用 kitty 的话：** 要跳到会话所在的标签页，需要 kitty 的远程控制 socket：在 `kitty.conf` 里加上 `allow_remote_control socket-only` 和 `listen_on unix:$TMPDIR/kitty-{kitty_pid}`，然后重启 kitty。没加时点击只会把 kitty 窗口提到前台——GUI 程序自己没有可供 kitty 控制的终端。
+
+Pi 上安装 `@juicesharp/rpiv-ask-user-question` 后，它的 `ask_user_question` 问卷也能在刘海上回答：选选项、多选或自己输入，终端里的对话框随之关闭。选项的预览内容仍只在终端显示。
+
 **多个账号？** 在 **设置 → Hooks** 里登记额外的 Claude Code、Codex、Grok 配置目录（比如第二个 `CLAUDE_CONFIG_DIR`），每个目录单独安装 hook、单独显示状态，会话、transcript 和用量统计都会覆盖到。
 
 **知道它跑在哪：** 运行在 **tmux**、**zellij**、**Herdr** 或 **T3 Code** 里的会话，终端徽标旁会多一个标签，点击跳转会直达对应的面板或线程。
@@ -346,7 +350,7 @@ CodeIsland 往每个工具自己的配置里装一个轻量 hook。工具触发�
 | 页面 | 内容 |
 |------|------|
 | **通用** | 语言、开机启动、显示器选择 |
-| **行为** | 自动展开（审批与提问分开设置）、悬停展开延迟、智能抑制、完成提示方式、跟进提醒、会话清理、静默规则、自动放行、推送通知、Webhook |
+| **行为** | 自动展开（审批与提问分开设置）、悬停展开延迟、智能抑制、完成提示方式、跟进提醒、会话清理、Agent 工作时保持唤醒、静默规则、自动放行、推送通知、Webhook |
 | **外观** | 面板尺寸、刘海宽度、字号、回复行数、展开 / 收起速度、项目名、Git 分支、任务进度、会话回顾、模型标签、用量统计、套餐额度 |
 | **角色** | 预览所有像素角色和它们的动画 |
 | **声音** | 按事件的 8-bit 音效、音量、静默时段、离开时自动静音 |
