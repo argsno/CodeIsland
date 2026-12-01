@@ -1,5 +1,5 @@
 // CodeIsland pi extension
-// version: v11
+// version: v12
 // OMP-compatible install
 
 /**
@@ -101,6 +101,9 @@ const ENV_KEYS = [
   "HERDR_PANE_ID",
   "HERDR_SOCKET_PATH",
   "HERDR_BIN_PATH",
+  "REX_BLOCK",
+  "REX_SERVER",
+  "REX_BIN_DIR",
   "__CFBundleIdentifier",
 ] as const;
 

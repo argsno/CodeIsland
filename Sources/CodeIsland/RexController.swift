@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CodeIslandCore
 
 /// The Rex pane a session runs in, plus how to reach its server from this Mac.
@@ -25,15 +26,28 @@ enum RexController {
 
     /// A remote pane belongs to the Rex server on that host; no CLI here can
     /// focus it, so the route is dropped rather than aimed at the local server.
-    static func identity(from session: SessionSnapshot) -> RexRoutingIdentity? {
-        guard !session.isRemote,
-              let block = trimmed(session.rexBlockId),
-              block.hasPrefix("block:") else { return nil }
-        return RexRoutingIdentity(
-            blockId: block,
-            serverAddress: trimmed(session.rexServer),
-            binDir: trimmed(session.rexBinDir)
-        )
+    /// Cards made before the hook forwarded REX_* (or by a plugin that still
+    /// has the old env list) are filled from the CLI's own environment, the
+    /// same way a kitty socket is recovered from a running CLI.
+    static func identity(
+        from session: SessionSnapshot,
+        isLive: (ProcessIdentity) -> Bool = isMatchingProcess,
+        environment: (pid_t, Set<String>) -> [String: String]? = { ProcessTable.environment(for: $0, keys: $1) }
+    ) -> RexRoutingIdentity? {
+        guard !session.isRemote else { return nil }
+        var block = trimmed(session.rexBlockId)
+        var server = trimmed(session.rexServer)
+        var binDir = trimmed(session.rexBinDir)
+        if block == nil || server == nil || binDir == nil,
+           let pid = session.cliPid, pid > 1,
+           isLive(ProcessIdentity(pid: pid, startTime: session.cliStartTime)),
+           let fromCLI = environment(pid, ["REX_BLOCK", "REX_SERVER", "REX_BIN_DIR"]) {
+            block = block ?? trimmed(fromCLI["REX_BLOCK"])
+            server = server ?? trimmed(fromCLI["REX_SERVER"])
+            binDir = binDir ?? trimmed(fromCLI["REX_BIN_DIR"])
+        }
+        guard let block, block.hasPrefix("block:") else { return nil }
+        return RexRoutingIdentity(blockId: block, serverAddress: server, binDir: binDir)
     }
 
     static func focus(
@@ -139,6 +153,16 @@ enum RexController {
             args += ["-S", server]
         }
         return args + command
+    }
+
+    /// A hook's saved start time can be a second off the kernel's, so an
+    /// exact match would refuse to read the environment of the CLI still
+    /// running the card's session.
+    private static func isMatchingProcess(_ identity: ProcessIdentity) -> Bool {
+        guard identity.pid > 0, kill(identity.pid, 0) == 0 else { return false }
+        guard let expected = identity.startTime else { return true }
+        guard let actual = ProcessTable.getProcessStartTime(identity.pid) else { return false }
+        return abs(actual.timeIntervalSince(expected)) <= 2
     }
 
     private static func trimmed(_ value: String?) -> String? {

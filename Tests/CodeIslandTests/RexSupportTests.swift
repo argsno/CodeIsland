@@ -60,6 +60,54 @@ final class RexSupportTests: XCTestCase {
         XCTAssertNil(RexController.identity(from: session))
     }
 
+    func testOldCardsRecoverTheirRouteFromTheRunningCli() {
+        var session = SessionSnapshot()
+        session.cliPid = 4242
+        session.cliStartTime = Date()
+        session.termApp = "rex"
+
+        let identity = RexController.identity(
+            from: session,
+            isLive: { _ in true },
+            environment: { _, keys in
+                XCTAssertEqual(keys, Set(["REX_BLOCK", "REX_SERVER", "REX_BIN_DIR"]))
+                return [
+                    "REX_BLOCK": "block:from-cli",
+                    "REX_SERVER": "unix:///tmp/from-cli.sock",
+                    "REX_BIN_DIR": "/tmp/rex/MacOS",
+                ]
+            }
+        )
+
+        XCTAssertEqual(
+            identity,
+            RexRoutingIdentity(
+                blockId: "block:from-cli",
+                serverAddress: "unix:///tmp/from-cli.sock",
+                binDir: "/tmp/rex/MacOS"
+            )
+        )
+    }
+
+    func testARecycledPidIsNotReadForTheRoute() {
+        var session = SessionSnapshot()
+        session.cliPid = 4242
+        session.cliStartTime = Date()
+        var read = false
+
+        let identity = RexController.identity(
+            from: session,
+            isLive: { _ in false },
+            environment: { _, _ in
+                read = true
+                return ["REX_BLOCK": "block:wrong-process"]
+            }
+        )
+
+        XCTAssertNil(identity)
+        XCTAssertFalse(read)
+    }
+
     func testFocusSelectsTheBlocksSessionThenItsWindow() throws {
         let directory = try temporaryRexBinDir()
         let identity = RexRoutingIdentity(
