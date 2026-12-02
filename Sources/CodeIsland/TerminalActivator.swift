@@ -333,9 +333,9 @@ struct TerminalActivator {
         // Must come after tmux/zellij: they own the pane the user clicked.
         // tmux switches that pane and falls through here to show its Rex block;
         // zellij handles the whole jump itself, raising Rex as the parent app.
-        if RexController.identity(from: session) != nil
-            || session.termBundleId == RexController.bundleId
-            || lower == "rex" {
+        // A captured REX_* alone does not mean the agent runs in Rex; see
+        // RexController.shouldRoute.
+        if RexController.shouldRoute(session) {
             activateRex(session: session)
             return
         }

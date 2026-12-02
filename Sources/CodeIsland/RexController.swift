@@ -50,6 +50,26 @@ enum RexController {
         return RexRoutingIdentity(blockId: block, serverAddress: server, binDir: binDir)
     }
 
+    /// Whether a click belongs to Rex at all.
+    ///
+    /// The captured `REX_*` are not proof: an app started from a Rex pane (Ghostty
+    /// opened with `open`, an IDE launched by a hook) passes them on to every
+    /// process it starts, so the card carries a block id naming a pane the agent
+    /// is not in — often one closed hours earlier. A real Rex pane is the only
+    /// one with the attribution Rex gives its PTYs (`TERM_PROGRAM=rex`, and no
+    /// `__CFBundleIdentifier`); a card with none at all is one recorded before
+    /// the hooks forwarded `REX_*`, where the environment is all there is.
+    static func shouldRoute(_ session: SessionSnapshot) -> Bool {
+        guard !session.isRemote else { return false }
+        if session.termBundleId == bundleId { return true }
+        if trimmed(session.termApp)?.caseInsensitiveCompare("rex") == .orderedSame { return true }
+        // A terminal or app the hook named wins over a block the process merely
+        // inherited, or the Ghostty card would jump to the Rex pane it was
+        // launched from instead of to Ghostty.
+        guard session.termBundleId?.isEmpty != false, trimmed(session.termApp) == nil else { return false }
+        return identity(from: session) != nil
+    }
+
     static func focus(
         _ identity: RexRoutingIdentity,
         runner: Runner = productionRunner,

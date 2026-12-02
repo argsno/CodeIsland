@@ -59,3 +59,16 @@ Bridge binary auto-extracts from app bundle to `~/.codeisland/codeisland-bridge`
 
 See rule:
 - `.omg/rules/learned/macos_app_bundle_overwrite.md`
+
+---
+
+## Multiplexer env is inherited, not proof of origin
+
+`REX_*` (and the same goes for `HERDR_*`) reaches every process of an app started
+from that multiplexer's pane — `open -a Ghostty` inside Rex puts `REX_BLOCK` into
+Ghostty and every shell it starts. A payload naming a pane therefore does not
+mean the agent runs in it; the id can even point at a pane closed hours earlier.
+Route on the terminal the hook reported (`TERM_PROGRAM` / `__CFBundleIdentifier`)
+and keep the pane id for locating the target only. Rex's own PTY is
+`TERM_PROGRAM=rex` with no bundle id; see `RexController.shouldRoute`.
+
