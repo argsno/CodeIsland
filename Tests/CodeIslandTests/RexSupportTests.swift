@@ -28,6 +28,39 @@ final class RexSupportTests: XCTestCase {
         XCTAssertEqual(session.terminalName, "Rex")
     }
 
+    func testARexPaneRoutesFromTheTerminalItReports() {
+        var session = SessionSnapshot()
+        session.termApp = "rex"
+        session.rexBlockId = "block:abc"
+        XCTAssertTrue(RexController.shouldRoute(session))
+
+        session.termApp = nil
+        session.termBundleId = "com.superlogical.rex"
+        XCTAssertTrue(RexController.shouldRoute(session))
+    }
+
+    func testAnAppLaunchedFromRexDoesNotInheritItsJump() {
+        // Ghostty started from a Rex pane passes REX_BLOCK on to every shell it
+        // starts, so its cards carry the block id of a pane they are not in.
+        var session = SessionSnapshot()
+        session.termBundleId = "com.mitchellh.ghostty"
+        session.termApp = "ghostty"
+        session.rexBlockId = "block:01a23205-8b7f-788b-8f65-a620691202b7"
+        session.rexServer = "unix:///Users/me/Library/Application%20Support/rex/server.sock"
+        XCTAssertFalse(RexController.shouldRoute(session))
+    }
+
+    func testACardWithoutTerminalAttributionStillRoutesThroughTheEnv() {
+        // Cards recorded before the hooks forwarded REX_* have no TERM_PROGRAM
+        // either; the block id is the only route they left.
+        var session = SessionSnapshot()
+        session.rexBlockId = "block:abc"
+        XCTAssertTrue(RexController.shouldRoute(session))
+
+        session.rexBlockId = nil
+        XCTAssertFalse(RexController.shouldRoute(session))
+    }
+
     func testIdentityUsesTheCapturedBlockAndServer() {
         var session = SessionSnapshot()
         session.rexBlockId = " block:abc "
