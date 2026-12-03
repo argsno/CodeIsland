@@ -15,19 +15,42 @@ import struct
 import subprocess
 import sys
 
-VERSION = "0.4.5"
+VERSION = "0.5.0"
 # The `_edge` facts version (HookEdgeFacts.version on the island).
 EDGE_FACTS_VERSION = 1
+
+
+def _option_value(flag):
+    """The argument after `flag` on the command line, if one is there."""
+    args = sys.argv[1:]
+    if flag in args:
+        index = args.index(flag)
+        if index + 1 < len(args):
+            return args[index + 1]
+    return None
+
+
+# pi's extension runs this script as its blocking client (`--relay`), from an
+# environment that carries nothing of a hook command's: the socket and the user
+# it belongs to come as arguments there.
+RELAY = "--relay" in sys.argv[1:]
 # Per-user socket path (#193): CodeIsland injects CODEISLAND_SOCKET_PATH via the hook
 # command, but fall back to the uid-scoped path it forwards to, in the SSH user's own
 # folder, so multiple users on a shared host never collide on one socket.
-SOCKET_PATH = os.environ.get("CODEISLAND_SOCKET_PATH") or f"/tmp/codeisland-{os.getuid()}/island.sock"
+SOCKET_PATH = (
+    (_option_value("--socket") if RELAY else None)
+    or os.environ.get("CODEISLAND_SOCKET_PATH")
+    or f"/tmp/codeisland-{os.getuid()}/island.sock"
+)
 # Who owns the island's socket here: sshd makes it as the SSH user. A hook run
 # as that user, as hooks usually are, uses only a socket of its own user's. On
 # a host whose agents run as other users (containers, sudo), the installer
 # names the SSH user's uid in CODEISLAND_SOCKET_OWNER_UID: a hook run as
 # another user then uses that user's socket, and still nobody else's.
-_SOCKET_OWNER = os.environ.get("CODEISLAND_SOCKET_OWNER_UID", "").strip()
+_SOCKET_OWNER = (
+    (_option_value("--socket-owner") if RELAY else None)
+    or os.environ.get("CODEISLAND_SOCKET_OWNER_UID", "")
+).strip()
 SOCKET_OWNER_UID = int(_SOCKET_OWNER) if _SOCKET_OWNER and all(c in "0123456789" for c in _SOCKET_OWNER) else os.getuid()
 REMOTE_HOST_ID = os.environ.get("CODEISLAND_REMOTE_HOST_ID", "")
 REMOTE_HOST_NAME = os.environ.get("CODEISLAND_REMOTE_HOST_NAME", "")
@@ -776,7 +799,41 @@ def _merge_extras(payload, extras, event_name):
             payload["prompt"] = prompt
 
 
+def _relay():
+    """One request on stdin, the island's answer on stdout: the blocking
+    client pi runs where the bridge binary cannot (another architecture, or an
+    older macOS). It shares the hook's own checks — the socket must be the
+    island's user's, and that user must be behind it — so a socket another
+    user on this host made first is never answered."""
+    raw = sys.stdin.buffer.read()
+    sock = _connect_to_island()
+    if sock is None:
+        return 0
+    try:
+        sock.settimeout(BLOCKING_TIMEOUT_SECONDS)
+        sock.sendall(raw)
+        sock.shutdown(socket.SHUT_WR)
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+    except (OSError, socket.error):
+        # No island, or it went away: pi's own prompt stays the fallback.
+        pass
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+    return 0
+
+
 def main():
+    if RELAY:
+        return _relay()
+
     if "--version" in sys.argv:
         print(VERSION)
         return 0
