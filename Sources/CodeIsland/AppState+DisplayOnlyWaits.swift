@@ -43,7 +43,8 @@ extension AppState {
     ///   session card does (the Cowork card on top, the AiWork event). nil
     ///   keeps what a continuing wait already recorded.
     /// - `announce`: a live wait from a source the island can never own
-    ///   (Cowork, Cursor's in-IDE question, AiWork) pushes when it begins.
+    ///   (Cowork, Cursor's in-IDE question, AiWork, a Grok permission
+    ///   prompt) pushes when it begins.
     ///   Launch rebuilds and backfills only remind; so do sources whose
     ///   request the island may be about to queue — a terminal
     ///   `permission_prompt` races its own PermissionRequest hook, and a push
@@ -71,7 +72,11 @@ extension AppState {
             displayOnlyWaitAsks.removeValue(forKey: sessionId)
         }
         guard began else { return }
-        let attention = decideAttention(.displayOnlyWaitBegan(current, announce: announce), sessionId: sessionId)
+        // The question a Claude Desktop turn ended on in its next-step box
+        // (#418) only ever begins with that turn's Stop: a live wait the
+        // island can never own, announced like one.
+        let live = announce || sessions[sessionId]?.waitsOnNextStepQuestion == true
+        let attention = decideAttention(.displayOnlyWaitBegan(current, announce: live), sessionId: sessionId)
         if case .restartWait(let kind)? = attention.followUp {
             followUps.displayOnlyWaitsChanged(began: FollowUpReminderScheduler.Key(kind, sessionId))
         }
@@ -117,6 +122,16 @@ extension AppState {
     }
 
     // MARK: - Sources
+
+    /// Whether a terminal permission prompt is all the island hears of a
+    /// source's approvals: its hooks have no PermissionRequest, so nothing
+    /// queues the request or rings for it, and the prompt's
+    /// `Notification(permission_prompt)` races nothing. Grok CLI, whose
+    /// hooks CodeIsland installs without one (GrokHookForwardingPolicy).
+    nonisolated static func permissionPromptIsTheOnlySignal(source: String?) -> Bool {
+        SessionSnapshot.normalizedSupportedSource(source) == "grok"
+            && !GrokHookForwardingPolicy.managedHookEvents.contains("PermissionRequest")
+    }
 
     /// A hook event's own account of a terminal permission prompt: the
     /// `Notification(permission_prompt)` text ("Claude needs your permission

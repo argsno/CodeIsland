@@ -14,7 +14,8 @@ import CodeIslandCore
 ///     UI_GALLERY_DIR=/tmp/gallery swift test --filter UIGalleryHarness
 ///
 /// Filters: `UI_GALLERY_ONLY=collapsed,list,approval,question,completion,settings`
-/// and `UI_GALLERY_LANGS=en,zh,de`. Output goes to one folder per group,
+/// and `UI_GALLERY_LANGS=en,zh,de`; `UI_GALLERY_THEME=warm|mono|highContrast`
+/// renders every state in that theme. Output goes to one folder per group,
 /// named `<state>[-<variant>]-<lang>.png`; `index.txt` lists every file with
 /// any overflow found (content running off the bottom of the panel window).
 ///
@@ -40,6 +41,7 @@ final class UIGalleryHarness: XCTestCase {
 
         _ = NSApplication.shared
         let sandbox = DefaultsSandbox(keys: GallerySettings.keys)
+        GallerySettings.theme = env["UI_GALLERY_THEME"].map { IslandTheme(storedValue: $0) } ?? .standard
         XCTAssertGreaterThan(GallerySettings.keys.count, 100, "Settings.swift keys were not found")
         let savedLanguage = L10n.shared.language
         MascotAnimationGate.shared.setPanelVisible(false)
@@ -79,6 +81,7 @@ final class UIGalleryHarness: XCTestCase {
         for (state, screen, wallpaper) in jobs {
             GallerySettings.reset()
             if state == .quota { GallerySettings.set(true, SettingsKey.showClaudeQuota, suiteOnly: true) }
+            if state == .dots { GallerySettings.set(true, SettingsKey.showSessionDots) }
             let demo = try await GalleryDemo.collapsed(state, lang: lang)
             defer { demo.release() }
             let name = "\(screen.name)-\(state.rawValue)" + (wallpaper == .light ? "-light" : "")
@@ -92,7 +95,9 @@ final class UIGalleryHarness: XCTestCase {
         struct Job { let name: String; let count: Int; let settings: [(String, Any)]; let quota: Bool
                      var wallpaper: StageWallpaper = .dark; var appearance: NSAppearance.Name = .darkAqua
                      /// The header's trash clicked: the confirmation banner over the list.
-                     var removeIdle = false }
+                     var removeIdle = false
+                     /// Codex's limits from a fixture reading, on a line under Claude's.
+                     var codex = false }
         var jobs = [
             Job(name: "1", count: 1, settings: [], quota: false),
             Job(name: "4", count: 4, settings: [], quota: false),
@@ -102,6 +107,8 @@ final class UIGalleryHarness: XCTestCase {
             Job(name: "8-remove-idle", count: 8, settings: [], quota: false, removeIdle: true),
             Job(name: "4-f16", count: 4, settings: [(SettingsKey.contentFontSize, 16)], quota: false),
             Job(name: "8-quota", count: 8, settings: [], quota: true),
+            Job(name: "8-quota-codex", count: 8, settings: [], quota: true, codex: true),
+            Job(name: "4-codex", count: 4, settings: [], quota: false, codex: true),
             Job(name: "8-status", count: 8, settings: [(SettingsKey.sessionGroupingMode, "status")], quota: false),
             Job(name: "8-cli", count: 8, settings: [(SettingsKey.sessionGroupingMode, "cli")], quota: false),
             Job(name: "4-compact", count: 4, settings: [(SettingsKey.sessionListDensity, "compact")], quota: false),
@@ -129,11 +136,33 @@ final class UIGalleryHarness: XCTestCase {
             GallerySettings.reset()
             for (key, value) in job.settings { GallerySettings.set(value, key) }
             if job.quota { GallerySettings.set(true, SettingsKey.showClaudeQuota, suiteOnly: true) }
-            let demo = try await GalleryDemo.list(count: job.count, lang: lang, quota: job.quota, removeIdle: job.removeIdle)
+            // Suite only: in the standard defaults it would send the panel's
+            // expansion to read the real Codex logs over the fixture.
+            if job.codex { GallerySettings.set(true, SettingsKey.showCodexLimits, suiteOnly: true) }
+            let demo = try await GalleryDemo.list(count: job.count, lang: lang, quota: job.quota,
+                                                  removeIdle: job.removeIdle, codex: job.codex)
             defer { demo.release() }
             try renderOnStage(demo, group: "list", name: job.name, lang: lang, screen: .macBook14,
                               layout: StageLayout(width: 700, bottomMargin: 40, menuItems: false),
                               wallpaper: job.wallpaper, appearance: job.appearance)
+        }
+
+        // A Claude Desktop card waiting on its next-step question (#418), in
+        // both densities and at the largest Content Font Size.
+        var nextStepJobs: [(name: String, settings: [(String, Any)])] = [
+            ("4-next-step", []),
+            ("4-next-step-compact", [(SettingsKey.sessionListDensity, "compact")]),
+        ]
+        if lang == .en { nextStepJobs.append(("4-next-step-f16", [(SettingsKey.contentFontSize, 16)])) }
+        for job in nextStepJobs {
+            GallerySettings.reset()
+            for (key, value) in job.settings { GallerySettings.set(value, key) }
+            let demo = try await GalleryDemo.list(count: 4, lang: lang, quota: false)
+            defer { demo.release() }
+            demo.state.sessions[GalleryDemo.ID.claudeDesktop] = GalleryDemo.claudeDesktopNextStep(lang)
+            demo.state.refreshDerivedState()
+            try renderOnStage(demo, group: "list", name: job.name, lang: lang, screen: .macBook14,
+                              layout: StageLayout(width: 700, bottomMargin: 40, menuItems: false))
         }
     }
 
@@ -298,11 +327,18 @@ enum GallerySettings {
     /// Every key the harness sandboxes (and clears before each render).
     static let keys = DefaultsSandbox.allSettingsKeys
 
+    /// The theme every render uses; it survives `reset()`.
+    static var theme = IslandTheme.standard
+
     static func reset() {
         suite.removePersistentDomain(forName: suiteName)
         for key in keys where key != SettingsKey.appLanguage {
             UserDefaults.standard.removeObject(forKey: key)
         }
+        // In both stores: the panel's own fill and identity read the setting
+        // through `defaultAppStorage` (the suite), its colours through
+        // `Palette.current` (the standard defaults).
+        if theme != .standard { set(theme.rawValue, SettingsKey.islandTheme) }
     }
 
     /// `suiteOnly` keeps a key out of the standard defaults — the quota
@@ -361,6 +397,8 @@ enum CollapsedState: String, CaseIterable {
     case questionDismissed = "question-dismissed"
     case quota
     case glance
+    /// Session dots on: ten sessions in every status — eight dots and `+2`.
+    case dots
 }
 
 enum ApprovalKind: String, CaseIterable {
@@ -411,6 +449,7 @@ enum GalleryDemo {
         static let minimax = "f6a2d8e4-5b3c-4f79-b2d6-9e4f7a3c8d51"
         static let mimo = "a9c4e2f7-6d1b-4a80-c3e7-0f5a8b4d9e62"
         static let kimi = "b2d8f6a1-7e3c-4b91-d4f8-1a6b9c5e0f73"
+        static let claudeDesktop = "c4b8e1d7-2f6a-4c93-b5d1-3e8a7f2c6b94"
     }
 
     static func session(
@@ -471,6 +510,14 @@ enum GalleryDemo {
         ], fetchedAt: now))
     }
 
+    private static func applyCodexLimits(_ state: AppState) {
+        let now = Date()
+        state.codexLimits = CodexRateLimits.Reading(limits: [
+            ClaudeQuotaLimit(kind: .session, percent: 33, resetsAt: now.addingTimeInterval(3 * 3600 + 600)),
+            ClaudeQuotaLimit(kind: .weeklyAll, percent: 23, resetsAt: now.addingTimeInterval(5 * 86_400)),
+        ], observedAt: now.addingTimeInterval(-240), planType: "plus")
+    }
+
     // MARK: Sessions
 
     static func claudeWorking(_ lang: GalleryLang) -> SessionSnapshot {
@@ -521,6 +568,23 @@ enum GalleryDemo {
         s.cursorPendingQuestion = lang.t("Virtualize the feed list, or switch to pagination?",
                                          "信息流列表改用虚拟滚动，还是换成分页？",
                                          "Feed-Liste virtualisieren oder auf Seitenumbruch umstellen?")
+        return s
+    }
+
+    /// A Claude Desktop Code-tab turn that ended on a question in the app's
+    /// next-step box (#418): answered there, never on the island.
+    static func claudeDesktopNextStep(_ lang: GalleryLang) -> SessionSnapshot {
+        var s = session(source: "claude", project: "checkout", branch: "feat/coupon-codes",
+                        terminalBundleId: "com.anthropic.claudefordesktop", status: .waitingQuestion, startedMinutesAgo: 9)
+        s.termApp = "Claude"
+        converse(&s, prompt: lang.t("Add coupon codes to the checkout", "给结账页加上优惠码", "Füge dem Checkout Gutscheincodes hinzu"),
+                 reply: lang.t("Coupon codes work end to end; the tests pass.", "优惠码已全流程可用，测试通过。",
+                               "Gutscheincodes funktionieren durchgängig; die Tests laufen durch."))
+        s.nextStepQuestion = NextStepQuestion(
+            text: lang.t("Open a pull request for the coupon codes?", "为优惠码功能开一个拉取请求吗？",
+                         "Einen Pull Request für die Gutscheincodes öffnen?"),
+            options: ["Create PR", lang.t("Not yet", "先不用", "Noch nicht")]
+        )
         return s
     }
 
@@ -588,12 +652,25 @@ enum GalleryDemo {
         let state = AppState()
         state.claudeUsage = usage()
         if kind == .empty { return GalleryDemoState(state: state) }
+        if kind == .dots {
+            // The list's eight sessions, plus two finished ones past the cap.
+            let demo = try await list(count: 8, lang: lang, quota: false)
+            for n in 1...2 {
+                var extra = session(source: "claude", project: "api-\(n)", branch: "main",
+                                    terminalBundleId: "com.mitchellh.ghostty", status: .idle, startedMinutesAgo: 90 + Double(n))
+                extra.lastUserPrompt = "Bump dependencies"
+                demo.state.sessions["dots-extra-\(n)"] = extra
+            }
+            demo.state.refreshDerivedState()
+            demo.state.surface = .collapsed
+            return demo
+        }
 
         var claude = claudeWorking(lang)
         var after: (() -> Void)?
         var release: () -> Void = {}
         switch kind {
-        case .empty: break
+        case .empty, .dots: break
         case .idle, .quota, .glance:
             claude.status = .idle
             claude.currentTool = nil
@@ -648,7 +725,8 @@ enum GalleryDemo {
 
     // MARK: Session list
 
-    static func list(count: Int, lang: GalleryLang, quota: Bool, removeIdle: Bool = false) async throws -> GalleryDemoState {
+    static func list(count: Int, lang: GalleryLang, quota: Bool, removeIdle: Bool = false,
+                     codex: Bool = false) async throws -> GalleryDemoState {
         let state = AppState()
         state.claudeUsage = usage()
         var sessions: [String: SessionSnapshot] = [:]
@@ -676,6 +754,7 @@ enum GalleryDemo {
             release = await DemoRequests.enqueuePermission(state, event: event)
         }
         if quota { applyQuota(state) }
+        if codex { applyCodexLimits(state) }
         state.refreshDerivedState()
         state.surface = .sessionList
         if removeIdle { state.toggleIdleSessionRemovalRequest() }

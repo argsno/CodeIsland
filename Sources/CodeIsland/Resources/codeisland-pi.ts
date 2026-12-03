@@ -1,5 +1,5 @@
 // CodeIsland pi extension
-// version: v9
+// version: v10
 
 /**
  * @fileoverview CodeIsland Integration Extension.
@@ -30,7 +30,7 @@
  *   before_agent_start     →  UserPromptSubmit
  *   tool_call              →  PreToolUse  (or PermissionRequest for dangerous bash)
  *   tool_result            →  PostToolUse
- *   agent_settled          →  Stop  (agent_end on a pi before 0.80.4)
+ *   agent_settled          →  Stop, or StopFailure for a failed turn  (agent_end on a pi before 0.80.4)
  *   session_before_compact →  PreCompact
  *   session_compact        →  PostCompact
  *
@@ -41,6 +41,12 @@
  *   turn's Stop goes out there, with its latest reply. A turn the user
  *   aborted (Esc) is sent with `stop_reason: "interrupted"`, which CodeIsland
  *   ends without the completion chime.
+ *
+ * Failed turn (#404):
+ *   A turn whose last run ended on an error rather than a reply (a provider
+ *   error, an overloaded or unknown model, a failed login, retries run out)
+ *   is sent as a StopFailure carrying pi's reason, as Claude Code reports one:
+ *   CodeIsland rings its error sound and marks the card, instead of "done".
  *
  * Permission handling:
  *   Dangerous bash commands (`rm -rf`, `sudo`, `chmod 777`) are intercepted and
@@ -116,8 +122,10 @@ export function socketIsOwnedByUser(
  * Bridge binary path. Used for blocking permission requests because Node's
  * half-close (`sock.end()`) causes NWConnection to close before the response
  * arrives on macOS; the bridge uses POSIX `shutdown(SHUT_WR)` which works.
+ * `$HOME` first, as Node's `homedir()` reads it: Bun's ignores it, so the
+ * extension's tests, which point HOME at a stand-in, ran the installed bridge.
  */
-const BRIDGE_PATH = `${homedir()}/.codeisland/codeisland-bridge`;
+const BRIDGE_PATH = `${process.env.HOME || homedir()}/.codeisland/codeisland-bridge`;
 
 /** Environment variable keys forwarded to CodeIsland for terminal detection. */
 const ENV_KEYS = [
@@ -654,6 +662,19 @@ function extractLastAssistantText(
     .trim();
 }
 
+/**
+ * Why a run ended on an error instead of a reply, or undefined when it did
+ * not (#404). pi ends a run whose request failed — a provider error, an
+ * overloaded or unknown model, a failed login, its retries run out — on an
+ * assistant message with `stopReason: "error"` and the reason in its
+ * `errorMessage`; empty when it gave none.
+ */
+export function runFailure(messages: readonly unknown[]): string | undefined {
+  const last = lastAssistant(messages);
+  if (last?.stopReason !== "error") return undefined;
+  return typeof last.errorMessage === "string" ? last.errorMessage.trim() : "";
+}
+
 // ── Extension ─────────────────────────────────────────────────────────────────
 
 export default function codeislandExtension(pi: ExtensionAPI) {
@@ -787,14 +808,40 @@ export default function codeislandExtension(pi: ExtensionAPI) {
     startedSessions.add(sid);
   }
 
-  /** Ends the session's turn. One the user aborted ends without the completion chime. */
+  /**
+   * Why the latest run of each session's turn failed, while it did (#404).
+   * Only the turn's last run counts: a retry that recovers ends it well.
+   */
+  const failedRuns = new Map<string, string>();
+
+  /**
+   * Ends the session's turn. One whose last run failed ends as a StopFailure
+   * carrying pi's reason, which CodeIsland rings and marks as an error the way
+   * it does Claude Code's (#404); one the user aborted ends without the
+   * completion chime.
+   */
   async function sendStop(
     sessionId: string,
     cwd: string,
     reply: string,
     aborted: boolean,
   ): Promise<void> {
+    const sid = `pi-${sessionId}`;
+    const failure = failedRuns.get(sid);
+    failedRuns.delete(sid);
     const sessionName = pi.getSessionName();
+    if (failure !== undefined && !aborted) {
+      await sendToSocket(
+        payload(sessionId, cwd, {
+          hook_event_name: "StopFailure",
+          // What went wrong, where Claude Code's StopFailure puts it — not
+          // an earlier reply, which would read as the turn's answer.
+          last_assistant_message: failure || undefined,
+          ...(sessionName ? { session_title: sessionName } : {}),
+        }),
+      );
+      return;
+    }
     await sendToSocket(
       payload(sessionId, cwd, {
         hook_event_name: "Stop",
@@ -1003,10 +1050,13 @@ export default function codeislandExtension(pi: ExtensionAPI) {
     if (!isRecord(event) || event.active !== false) return;
     cancelAskBridge(event.toolCallId);
   });
-  // rpiv refused our answer (an RPC host, a questionnaire already closed, a
-  // payload it cannot use): the terminal dialog remains the fallback.
+  // A verdict follows an answer, and ours is sent once our card has gone: a
+  // refusal while the card is still up was another bridge's attempt on this
+  // bus. Only an RPC host's own dialogs (`unsupported_host`) mean the card
+  // can never be answered here; a malformed or misplaced answer leaves the
+  // questionnaire open, and the card with it.
   subscribeAskEvent(RPIV_ASK_ANSWER_RESULT_EVENT, (event) => {
-    if (!isRecord(event) || event.ok !== false) return;
+    if (!isRecord(event) || event.ok !== false || event.code !== "unsupported_host") return;
     cancelAskBridge(event.toolCallId);
   });
 
@@ -1063,6 +1113,10 @@ export default function codeislandExtension(pi: ExtensionAPI) {
     const sid = `pi-${sessionId}`;
     const reply = extractLastAssistantText(event.messages);
     const aborted = lastAssistant(event.messages)?.stopReason === "aborted";
+    // The turn's last run says whether it failed; sendStop reads it.
+    const failure = runFailure(event.messages);
+    if (failure === undefined) failedRuns.delete(sid);
+    else failedRuns.set(sid, failure);
 
     if (settles) {
       // One run of the turn; agent_settled ends it. A run without a reply (a

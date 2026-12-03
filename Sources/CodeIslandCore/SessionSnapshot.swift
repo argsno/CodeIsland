@@ -4,9 +4,11 @@ public enum SessionTitleSource: String, Sendable, Codable {
     case codexThreadName
     case claudeCustomTitle
     case claudeAiTitle
+    /// The Claude desktop app's Code tab title for the session.
+    case claudeDesktopTitle
 }
 
-public struct SessionSnapshot: Sendable {
+public struct SessionSnapshot: Equatable, Sendable {
     public static let customCLIConfigsKey = "custom_cli_configs_v1"
 
     public static let supportedSources: Set<String> = [
@@ -137,6 +139,19 @@ public struct SessionSnapshot: Sendable {
     /// a question is pending ("" = pending but text unknown). Set and cleared by
     /// transcript-tail detection; transient, never persisted.
     public var cursorPendingQuestion: String?
+    /// Claude Desktop Code tab (#418): the question the turn's latest
+    /// `mcp__ccd_turn__wrap_up` call put in the app's next-step box. Set from
+    /// the call's tool hooks while the turn runs; the turn's Stop then leaves
+    /// the session waiting on it (`waitsOnNextStepQuestion`), display-only:
+    /// the answer is a button in Claude Desktop. Cleared by the next prompt,
+    /// a later call that asks nothing, a turn that ends any other way, and
+    /// work resuming. Transient, never persisted.
+    public var nextStepQuestion: NextStepQuestion?
+    /// The turn is over and waits on the question it ended on in Claude
+    /// Desktop's next-step box (#418).
+    public var waitsOnNextStepQuestion: Bool {
+        status == .waitingQuestion && nextStepQuestion != nil
+    }
     /// Recent chat messages (max 3) for preview
     public var recentMessages: [ChatMessage] = []
     // Terminal info for window activation
@@ -158,6 +173,8 @@ public struct SessionSnapshot: Sendable {
     public var zellijPaneId: String?    // Zellij pane id (numeric string) from ZELLIJ_PANE_ID env var
     public var zellijSessionName: String? // Zellij session name from ZELLIJ_SESSION_NAME env var
     public var weztermPaneId: String?   // WezTerm / Kaku pane id (numeric string) from WEZTERM_PANE env var
+    public var ternPaneId: String?      // Tern block id (numeric string) from TERN_PANE env var; the argument `tern focus` takes
+    public var ternWindowKey: String?   // Tern window key from TERN_WINDOW_KEY env var (empty for the first window)
     public var herdrPaneId: String?       // Herdr pane identifier (wN:pN)
     public var herdrSocketPath: String?   // Owning Herdr server socket
     public var herdrBinaryPath: String?   // Herdr executable captured from pane env
@@ -848,6 +865,9 @@ public struct SessionSnapshot: Sendable {
         "cn.trae.app": "Trae CN",
         "com.qoder.ide": "Qoder IDE",
         "com.qoder.app": "Qoder",
+        // Qoder 国行 desktop is a separate install (`Qoder CN.app`) with its
+        // own bundle id; its hooks live under ~/.qoder-cn.
+        "com.qodercn.app": "Qoder CN",
         "com.factory.app": "Factory",
         "com.tencent.codebuddy": "CodeBuddy",
         "com.tencent.codebuddy.cn": "CodyBuddyCN",
@@ -858,6 +878,10 @@ public struct SessionSnapshot: Sendable {
         // Claude Code Desktop (#211): local Code-tab sessions run the same engine
         // and fire the same ~/.claude/settings.json hooks as the CLI.
         "com.anthropic.claudefordesktop": "Claude",
+        // DeepSeek Harness desktop: a session that carries the app's bundle id
+        // shows the app's name instead of a terminal badge.
+        "com.deepseek.dsh": "DeepSeek Harness",
+        "com.google.GeminiMacOS": "Gemini",
         "com.alipay.dtcoder.ide": "AiWork",
         // Xiaomi MiMo desktop — mainland and overseas ("AI") editions are
         // separate installs with their own bundle ids.
@@ -868,6 +892,7 @@ public struct SessionSnapshot: Sendable {
     /// Maps native app bundle IDs to their expected source identifier.
     /// Used by isNativeAppMode to distinguish "Cursor agent" from "Claude CLI in Cursor terminal".
     private static let appBundleSources: [String: String] = [
+        "com.google.GeminiMacOS": "gemini",
         "com.todesktop.230313mzl4w4u92": "cursor",
         "com.trae.app": "trae",
         // Trae CN ships as its own app (`Trae CN.app`), not inside Trae.app.
@@ -875,6 +900,9 @@ public struct SessionSnapshot: Sendable {
         "com.qoder.ide": "qoder",
         // Qoder App is separate from the IDE, but shares its ~/.qoder hooks.
         "com.qoder.app": "qoder",
+        // Qoder CN desktop hooks share the `qoder-cli` source with the
+        // `qoderclicn` CLI (#289), matching their ~/.qoder-cn config root.
+        "com.qodercn.app": "qoder-cli",
         "com.factory.app": "droid",
         "com.tencent.codebuddy": "codebuddy",
         "com.tencent.codebuddy.cn": "codybuddycn",
@@ -892,6 +920,11 @@ public struct SessionSnapshot: Sendable {
         // plugin's events carry the app's __CFBundleIdentifier.
         "com.xiaomi.mimo.desktop": "mimo",
         "com.xiaomi.mimo.desktop-ai": "mimo",
+        // DeepSeek Harness desktop: `dsh` + com.deepseek.dsh is the app's own
+        // session. The dsh-island plugin sends no bundle id today, so
+        // TerminalActivator also takes a `dsh` session that names no terminal
+        // for the app (isDeepSeekHarnessDesktopSession).
+        "com.deepseek.dsh": "dsh",
     ]
 
     /// Source id for the native app that owns `bundleId`, if any.
@@ -988,6 +1021,7 @@ public struct SessionSnapshot: Sendable {
             if lower.contains("alacritty") { return "Alacritty" }
             if lower.contains("wezterm") { return "WezTerm" }
             if lower == "com.superlogical.rex" { return "Rex" }
+            if lower == "so.stencil.tern" { return "Tern" }
             // IDE integrated terminals
             if lower.contains("vscode") || lower.contains("vscodium") { return "VS Code" }
             if lower == "com.trae.app" { return "Trae" }
@@ -1031,6 +1065,7 @@ public struct SessionSnapshot: Sendable {
         if lower.contains("alacritty") { return "Alacritty" }
         if lower.contains("kitty") { return "Kitty" }
         if lower == "rex" { return "Rex" }
+        if lower == "tern" { return "Tern" }
         if lower.contains("terminal") { return "Terminal" }
         return app
     }
@@ -1236,7 +1271,9 @@ public func isIdleBackgroundCompaction(_ event: HookEvent, session: SessionSnaps
     guard eventName == "PreCompact" || eventName == "PostCompact",
           event.agentId == nil,
           (event.rawJSON["trigger"] as? String) != "manual" else { return false }
-    return session == nil || session?.status == .idle
+    // A turn that ended on a question in Claude Desktop's next-step box is as
+    // finished as an idle one: the compaction must not end the wait (#418).
+    return session == nil || session?.status == .idle || session?.waitsOnNextStepQuestion == true
 }
 
 private func applyHookEvent(
@@ -1356,11 +1393,28 @@ private func applyHookEvent(
         sessions[sessionId]?.agentTasks.apply(agentTaskEvents, now: Date())
     }
 
+    // Claude Desktop's next-step box (#418): what the turn's latest wrap_up
+    // call asks, for its Stop to wait on. A call that asks nothing, or one
+    // Claude Desktop refused, leaves no question.
+    if event.toolName == NextStepQuestion.wrapUpToolName, event.agentId == nil {
+        switch eventName {
+        case "PreToolUse", "PostToolUse":
+            sessions[sessionId]?.nextStepQuestion = event.toolInput.flatMap(NextStepQuestion.init(wrapUpInput:))
+        case "PostToolUseFailure":
+            sessions[sessionId]?.nextStepQuestion = nil
+        default:
+            break
+        }
+    }
+
     // Update this session's state
     switch eventName {
     case "UserPromptSubmit":
         sessions[sessionId]?.interrupted = false
         sessions[sessionId]?.lastTurnFailed = false
+        // The next-step box's answer (a button sends its message), or any
+        // other prompt: the question is behind the session now (#418).
+        sessions[sessionId]?.nextStepQuestion = nil
         sessions[sessionId]?.taskRoundEnded = false
         sessions[sessionId]?.clearRecapIfSuperseded(byPromptAt: Date())
         if sessions[sessionId]?.source == "codex" {
@@ -1621,11 +1675,20 @@ private func applyHookEvent(
             // Do not latch `interrupted` onto a still-active parent+Task card.
         } else {
             sessions[sessionId]?.interrupted = wasInterrupted
-            sessions[sessionId]?.status = .idle
             sessions[sessionId]?.currentTool = nil
             sessions[sessionId]?.toolDescription = nil
             facts.endedTurn = true
             slots.completion = effects.count
+            // A turn Claude Desktop ended on a question in its next-step box
+            // waits on the user's answer there, display-only (#418). One the
+            // user stopped, or one that died, ends as such.
+            if !wasInterrupted, facts.turnError == nil, sessions[sessionId]?.nextStepQuestion != nil {
+                sessions[sessionId]?.status = .waitingQuestion
+                facts.endedTurnAsking = true
+            } else {
+                sessions[sessionId]?.status = .idle
+                sessions[sessionId]?.nextStepQuestion = nil
+            }
         }
     case "SessionStart":
         // A link an AppState pass made (the split on switching to Show
@@ -1672,6 +1735,12 @@ private func applyHookEvent(
         }
         if let weztermPane = event.rawJSON["_wezterm_pane"] as? String, !weztermPane.isEmpty {
             sessions[sessionId]?.weztermPaneId = weztermPane
+        }
+        if let ternPane = event.rawJSON["_tern_pane"] as? String, !ternPane.isEmpty {
+            sessions[sessionId]?.ternPaneId = ternPane
+        }
+        if let ternWindowKey = event.rawJSON["_tern_window_key"] as? String, !ternWindowKey.isEmpty {
+            sessions[sessionId]?.ternWindowKey = ternWindowKey
         }
         applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event)
         applyRexRoute(into: &sessions, sessionId: sessionId, event: event)
@@ -1750,7 +1819,11 @@ private func applyHookEvent(
                 sessions[sessionId]?.status = .waitingApproval
             case "idle_prompt":
                 // "Waiting for your input after 60s idle" — the turn is over.
-                sessions[sessionId]?.status = .idle
+                // One that ended on a question in Claude Desktop's next-step
+                // box still waits on its answer (#418).
+                if sessions[sessionId]?.waitsOnNextStepQuestion != true {
+                    sessions[sessionId]?.status = .idle
+                }
             default:
                 break
             }
@@ -1873,6 +1946,14 @@ private func applyEnvMetadata(into sessions: inout [String: SessionSnapshot], se
     if sessions[sessionId]?.zellijSessionName == nil,
        let name = env["ZELLIJ_SESSION_NAME"], !name.isEmpty {
         sessions[sessionId]?.zellijSessionName = name
+    }
+    if sessions[sessionId]?.ternPaneId == nil,
+       let pane = env["TERN_PANE"], !pane.isEmpty {
+        sessions[sessionId]?.ternPaneId = pane
+    }
+    if sessions[sessionId]?.ternWindowKey == nil,
+       let key = env["TERN_WINDOW_KEY"], !key.isEmpty {
+        sessions[sessionId]?.ternWindowKey = key
     }
     if sessions[sessionId]?.weztermPaneId == nil,
        let pane = env["WEZTERM_PANE"], !pane.isEmpty {
@@ -2233,6 +2314,13 @@ public func extractMetadata(into sessions: inout [String: SessionSnapshot], sess
         sessions[sessionId]?.weztermPaneId = weztermPane
     }
     applyRexRoute(into: &sessions, sessionId: sessionId, event: event)
+    // Tern block / window (injected by bridge from TERN_PANE / TERN_WINDOW_KEY env vars)
+    if let ternPane = event.rawJSON["_tern_pane"] as? String, !ternPane.isEmpty {
+        sessions[sessionId]?.ternPaneId = ternPane
+    }
+    if let ternWindowKey = event.rawJSON["_tern_window_key"] as? String, !ternWindowKey.isEmpty {
+        sessions[sessionId]?.ternWindowKey = ternWindowKey
+    }
     applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event)
     // Superset workspace / pane (injected by bridge from SUPERSET_* env vars). Presence routes
     // activation to com.superset.desktop instead of the spoofed kitty TERM_PROGRAM. (#213)

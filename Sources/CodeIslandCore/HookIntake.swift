@@ -53,6 +53,24 @@ public struct HookIntake {
         }
     }
 
+    /// What an edge on another machine read of the turn a request belongs
+    /// to, from the agent's own record of it there — a Codex rollout's
+    /// `turn_context` (#393): the turn it describes, and who reviews that
+    /// turn's approvals (`user`, `auto_review`).
+    public struct TurnContext: Equatable, Sendable {
+        public let turnId: String
+        public let approvalsReviewer: String
+
+        public init(turnId: String, approvalsReviewer: String) {
+            self.turnId = turnId
+            self.approvalsReviewer = approvalsReviewer
+        }
+    }
+
+    /// The payload key HookIntake gives the reviewer of a request's turn,
+    /// from `Facts/turnContext` (`CodexPermissionRules` reads it).
+    public static let approvalsReviewerKey = "_approvals_reviewer"
+
     /// What an edge observed of one hook invocation. Facts only: nothing in
     /// here is derived from anything else in here.
     public struct Facts {
@@ -97,6 +115,10 @@ public struct HookIntake {
         public var tmuxClientTTY: (_ pane: String) -> String?
         /// Whether a file exists on this Mac.
         public var fileExists: (String) -> Bool
+        /// The request's turn as an edge on another machine read it there
+        /// (`TurnContext`); nil on this Mac, where the island reads a
+        /// rollout itself.
+        public var turnContext: TurnContext?
 
         public init(
             sourceTag: String? = nil,
@@ -113,7 +135,8 @@ public struct HookIntake {
             stdinDigest: @escaping () -> String? = { nil },
             edgeWaits: Bool? = nil,
             tmuxClientTTY: @escaping (_ pane: String) -> String? = { _ in nil },
-            fileExists: @escaping (String) -> Bool = { _ in false }
+            fileExists: @escaping (String) -> Bool = { _ in false },
+            turnContext: TurnContext? = nil
         ) {
             self.sourceTag = sourceTag
             self.eventTag = eventTag
@@ -130,6 +153,7 @@ public struct HookIntake {
             self.edgeWaits = edgeWaits
             self.tmuxClientTTY = tmuxClientTTY
             self.fileExists = fileExists
+            self.turnContext = turnContext
         }
     }
 
@@ -156,6 +180,7 @@ public struct HookIntake {
         "CMUX_SURFACE_ID", "CMUX_WORKSPACE_ID",
         "ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_NAME",
         "WEZTERM_PANE",
+        "TERN_PANE", "TERN_WINDOW_KEY",
         "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
         // Rex exports these to every terminal it opens. REX_BLOCK names the pane
         // to focus, REX_SERVER the server to reach (also on remote hosts), and
@@ -421,6 +446,17 @@ public struct HookIntake {
             json["_via_plugin"] = true
         }
 
+        // Who reviews this Codex request's approvals, as an edge on another
+        // machine read it from the rollout there (#393): the island reads no
+        // rollout, and no config, of another machine. Only for the turn now
+        // asking — a context of another turn says nothing of this one.
+        if effectiveSource == "codex",
+           let context = facts.turnContext, facts.remoteHost != nil,
+           let turnId = Self.nonEmptyString(json["turn_id"]), turnId == Self.nonEmptyString(context.turnId),
+           let reviewer = Self.nonEmptyString(context.approvalsReviewer) {
+            json[Self.approvalsReviewerKey] = reviewer
+        }
+
         // The process the island tracks for the session. Some CLIs execute hooks
         // through `sh -c`, so the parent is a transient shell rather than the
         // long-lived CLI process. An edge on another machine has none to track.
@@ -536,10 +572,10 @@ public struct HookIntake {
         if let termBundle = env["__CFBundleIdentifier"], !termBundle.isEmpty {
             json["_term_bundle"] = termBundle
         }
-        // ChatGPT starts Codex Desktop's app-server without __CFBundleIdentifier.
-        // Without a bundle its hooks were keyed as a CLI thread, a second card next
-        // to the `codexapp:` one discovery makes for the same Desktop thread.
-        if Self.nonEmptyString(json["_term_bundle"]) == nil, source == "codex" {
+        // A Desktop hook can inherit no bundle or ChatGPT's helper bundle.
+        // Resolve the app-server's owner so its events use the discovery card key.
+        let termBundle = Self.nonEmptyString(json["_term_bundle"])
+        if source == "codex", termBundle == nil || termBundle == CLIProcessResolver.codexHelperBundleIdentifier {
             let ancestors = facts.ancestry.map {
                 ProcessAncestor(
                     pid: $0.pid,
@@ -629,6 +665,16 @@ public struct HookIntake {
         if let binDir = env["REX_BIN_DIR"], !binDir.isEmpty {
             json["_rex_bin_dir"] = binDir
         }
+        // Tern (so.stencil.tern) exports the id of the block running the hook; that id is
+        // exactly the argument `tern focus <block>` takes, so click-to-jump can reach one
+        // pane. TERN_WINDOW_KEY is empty for the first window and set for the others, which
+        // is what keeps a block id unambiguous when several Tern windows are open.
+        if let ternPane = env["TERN_PANE"], !ternPane.isEmpty {
+            json["_tern_pane"] = ternPane
+            if let windowKey = env["TERN_WINDOW_KEY"], !windowKey.isEmpty {
+                json["_tern_window_key"] = windowKey
+            }
+        }
 
         // Herdr injects an exact pane plus owning server socket into every managed pane.
         // Require the complete pair so a pane id is never sent to Herdr's default server.
@@ -706,6 +752,11 @@ public struct HookIntake {
         guard waitsForAnswer, !response.isEmpty else { return nil }
         switch answerFormat {
         case .verbatim:
+            // Qoder IDE reads a flat PermissionRequest response. Its hooks
+            // share a source tag with New Qoder, which reads the CLI format.
+            if isPermission, source == "qoder", payload["_term_bundle"] as? String == "com.qoder.ide" {
+                return Self.qoderIDEPermissionResponse(response)
+            }
             return response
         case .geminiDecision:
             if let jsonObj = try? JSONSerialization.jsonObject(with: response) as? [String: Any],
@@ -725,6 +776,23 @@ public struct HookIntake {
             }
             return response
         }
+    }
+
+    private static func qoderIDEPermissionResponse(_ response: Data) -> Data {
+        guard let json = try? JSONSerialization.jsonObject(with: response) as? [String: Any],
+              let output = json["hookSpecificOutput"] as? [String: Any],
+              let decision = output["decision"] as? [String: Any],
+              let behavior = decision["behavior"] as? String,
+              behavior == "allow" || behavior == "deny" else { return response }
+
+        var ideOutput: [String: Any] = ["hookEventName": "PermissionRequest", "permissionDecision": behavior]
+        if behavior == "allow", let input = decision["updatedInput"] as? [String: Any] {
+            ideOutput["updatedInput"] = input
+        }
+        if let reason = decision["message"] as? String {
+            ideOutput["permissionDecisionReason"] = reason
+        }
+        return (try? JSONSerialization.data(withJSONObject: ["hookSpecificOutput": ideOutput])) ?? response
     }
 
     // MARK: - Helpers

@@ -3,6 +3,28 @@ import XCTest
 import CodeIslandCore
 
 final class SessionPersistenceTests: XCTestCase {
+    /// A Gemini Desktop card has no process and no prompt, which restore
+    /// otherwise takes for a finished card with nothing to show.
+    @MainActor
+    func testRestoresGeminiConversationCards() {
+        defer { SessionPersistence.clear() }
+        var card = SessionSnapshot()
+        card.source = "gemini"
+        card.termBundleId = GeminiDesktop.bundleID
+        card.sessionTitle = "Research"
+        card.lastAssistantMessage = "Latest answer"
+
+        let id = GeminiDesktop.conversationSessionPrefix + "restored"
+        SessionPersistence.save([id: card])
+
+        let state = AppState()
+        state.restoreSessions()
+        XCTAssertEqual(state.sessions[id]?.lastAssistantMessage, "Latest answer")
+        XCTAssertEqual(state.geminiConversationIDsByTitle, ["Research": id])
+        state.sessions[GeminiDesktop.conversationSessionPrefix + "another"] = card
+        XCTAssertNil(state.geminiConversationIDsByTitle["Research"])
+    }
+
     func testPersistedSessionDecodesWithoutCliStartTimeForBackwardCompatibility() throws {
         let json = """
         {
@@ -36,6 +58,26 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertEqual(session.sessionId, "session-1")
         XCTAssertEqual(session.cliPid, 123)
         XCTAssertNil(session.cliStartTime)
+        XCTAssertNil(session.kittyListenOn)
+    }
+
+    /// kitty's socket is kept with the card, so a card restored after a
+    /// relaunch can still switch to its tab.
+    func testKittySocketSurvivesASaveAndLoad() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("persist-kitty-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        var session = SessionSnapshot()
+        session.source = "claude"
+        session.kittyWindowId = "4"
+        session.kittyListenOn = "unix:/tmp/kitty-9001"
+
+        SessionPersistence.save(["s-kitty": session], directory: directory)
+        let loaded = SessionPersistence.load(directory: directory)
+
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertEqual(loaded.first?.kittyWindowId, "4")
+        XCTAssertEqual(loaded.first?.kittyListenOn, "unix:/tmp/kitty-9001")
     }
 
     func testPersistedSessionRoundTripPreservesCliStartTime() throws {
@@ -307,6 +349,42 @@ final class SessionPersistenceTests: XCTestCase {
             [.completed, .pending],
             "a status this build does not know reads as pending"
         )
+    }
+
+    /// A Code-tab card whose title came from the Claude app is written so
+    /// CodeIsland 1.0.41 and older can still read it after a downgrade. Their
+    /// title sources stop at claudeAiTitle, and the one entry an older build
+    /// cannot decode costs that card (testDecodeDropsOnlyTheEntryThatCannotBeRead).
+    /// The title itself is kept, and restore looks its source up again.
+    func testACodeTabTitleFromTheClaudeAppStaysReadableByOlderBuilds() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("persist-title-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        var codeTab = SessionSnapshot()
+        codeTab.source = "claude"
+        codeTab.claudeDesktopSessionId = "local_abc-123"
+        codeTab.sessionTitle = "Fix the build"
+        codeTab.sessionTitleSource = .claudeDesktopTitle
+        var terminal = SessionSnapshot()
+        terminal.source = "claude"
+        terminal.sessionTitle = "Refactor"
+        terminal.sessionTitleSource = .claudeAiTitle
+
+        SessionPersistence.save(["code-tab": codeTab, "terminal": terminal], directory: directory)
+
+        let data = try Data(contentsOf: URL(fileURLWithPath: directory + "/sessions.json"))
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        // The title sources CodeIsland 1.0.41 can decode.
+        let readableBefore: Set<String> = ["codexThreadName", "claudeCustomTitle", "claudeAiTitle"]
+        for entry in entries {
+            guard let source = entry["sessionTitleSource"] as? String else { continue }
+            XCTAssertTrue(readableBefore.contains(source),
+                          "\(source): 1.0.41 cannot decode it and drops the whole card")
+        }
+        let loaded = Dictionary(uniqueKeysWithValues: SessionPersistence.load(directory: directory).map { ($0.sessionId, $0) })
+        XCTAssertEqual(loaded["code-tab"]?.sessionTitle, "Fix the build")
+        XCTAssertEqual(loaded["code-tab"]?.claudeDesktopSessionId, "local_abc-123")
+        XCTAssertEqual(loaded["terminal"]?.sessionTitleSource, .claudeAiTitle, "older sources are written as they are")
     }
 
     func testDecodeOfAFileThatIsNotAListYieldsNothing() {

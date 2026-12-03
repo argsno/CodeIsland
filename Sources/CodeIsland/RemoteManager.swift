@@ -49,9 +49,24 @@ final class RemoteManager: ObservableObject {
     private var recoveryTask: Task<Void, Never>?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var pathMonitor: NWPathMonitor?
-    // One token per connect. The remote socket-path probe runs before ssh
-    // starts; a Disconnect or a newer connect in the meantime retires it.
-    private var connectTokens: [String: UInt64] = [:]
+
+    /// One connect of one host, and what it set going: the check of the
+    /// folder for the island's socket on the host before ssh starts, then
+    /// the install once the tunnel is up. A Disconnect, a newer connect
+    /// (Reinstall, a retry, a recovery), the connect failing, the host's
+    /// removal and quitting end it, and with it the ssh those still have
+    /// running (#394). A task that outlived its connect could only report
+    /// on a tunnel that is gone, or keep the host connecting or installing
+    /// with nothing behind it.
+    private struct Connection {
+        /// The connect's own: a report from an older one is old news.
+        let token: UInt64
+        var probe: Task<Void, Never>?
+        var install: Task<Void, Never>?
+        /// Stops the connect if it is still not up after `connectTimeout`.
+        var deadline: Task<Void, Never>?
+    }
+    private var connections: [String: Connection] = [:]
     private var lastConnectToken: UInt64 = 0
 
     private let now: () -> Date
@@ -217,32 +232,67 @@ final class RemoteManager: ObservableObject {
             }
         }
 
+        // An older connect of the host still running ends here: its probe or
+        // its install stops, and the ssh it is waiting on.
+        endConnection(id)
         lastConnectToken &+= 1
         let token = lastConnectToken
-        connectTokens[id] = token
+        connections[id] = Connection(token: token)
         connectionStatus[id] = .connecting
         lastMessage[id] = host.displayAddress
 
-        Task {
+        // Whatever holds it up — the probe, the cleanup before the tunnel,
+        // ssh starting — the connect ends: up, failed, or stopped here.
+        let limit = reconnectPolicy.config.connectTimeout
+        connections[id]?.deadline = Task {
+            try? await Task.sleep(for: .seconds(limit))
+            guard !Task.isCancelled, self.connections[id]?.token == token else { return }
+            self.connectTimedOut(host, after: limit)
+        }
+
+        connections[id]?.probe = Task {
             // The folder the island's socket goes in on the host, made and
             // checked before anything is forwarded there.
             let prepared = await probeSocketPath(host)
-            await MainActor.run {
-                // The probe takes seconds. A Disconnect meanwhile must not be
-                // followed by a tunnel nothing can stop any more, and of two
-                // overlapping connects only the newer one starts ssh.
-                // Still this connect's, so the socket it bound is still the
-                // host's: a Disconnect closes it, a newer connect binds anew.
-                guard self.connectTokens[id] == token, self.forwarders[id] === forwarder else { return }
-                switch prepared {
-                case .success(let remoteSocketPath):
-                    self.remoteSocketPaths[host.id] = remoteSocketPath
-                    forwarder.connect(host: host, localSocketPath: localSocketPath, remoteSocketPath: remoteSocketPath)
-                case .failure(let failure):
-                    self.failRemoteSocket(host, failure)
-                }
+            // The probe takes seconds. A Disconnect meanwhile must not be
+            // followed by a tunnel nothing can stop any more, and of two
+            // overlapping connects only the newer one starts ssh.
+            // Still this connect's, so the socket it bound is still the
+            // host's: a Disconnect closes it, a newer connect binds anew.
+            guard !Task.isCancelled, self.connections[id]?.token == token,
+                  self.forwarders[id] === forwarder else { return }
+            self.connections[id]?.probe = nil
+            switch prepared {
+            case .success(let remoteSocketPath):
+                self.remoteSocketPaths[host.id] = remoteSocketPath
+                forwarder.connect(host: host, localSocketPath: localSocketPath, remoteSocketPath: remoteSocketPath)
+            case .failure(let failure):
+                self.failRemoteSocket(host, failure)
             }
         }
+    }
+
+    /// Ends the host's connect: its probe and its install stop, and with
+    /// them the ssh they have running.
+    private func endConnection(_ id: String) {
+        guard let connection = connections.removeValue(forKey: id) else { return }
+        connection.probe?.cancel()
+        connection.install?.cancel()
+        connection.deadline?.cancel()
+        installRunning[id] = false
+    }
+
+    /// The connect is still not up after `limit`: it is stopped, and the
+    /// host fails as a tunnel that failed does, so the reconnect policy
+    /// brings it back — instead of "Connecting…" with nothing behind it,
+    /// which no wake or network change would have retried (#394).
+    private func connectTimedOut(_ host: RemoteHost, after limit: TimeInterval) {
+        // Up or failed already, it would have no deadline: the status shown
+        // can read "disconnected" for a moment while a reused tunnel resets.
+        guard reconnectPolicy.phase(of: host.id) == .connecting else { return }
+        Self.log.error("remote \(host.id, privacy: .public) still connecting after \(RemoteInstaller.seconds(limit), privacy: .public) s: stopped")
+        let seconds = Int(limit.rounded(.up))
+        failConnect(host, message: String(format: L10n.shared["remote_connect_timed_out"], seconds))
     }
 
     /// The island's socket on the host is not one only the SSH user can
@@ -251,12 +301,19 @@ final class RemoteManager: ObservableObject {
     /// retried as a tunnel that failed is.
     private func failRemoteSocket(_ host: RemoteHost, _ failure: RemoteSocketCheckFailure) {
         Self.log.error("remote \(host.id, privacy: .public) socket on the host: \(String(describing: failure), privacy: .public)")
-        connectTokens[host.id] = nil
+        failConnect(host, message: failure.message(L10n.shared))
+    }
+
+    /// Ends the host's connect, stops its tunnel and closes its socket on
+    /// this Mac; the host fails with `message` and is retried as a tunnel
+    /// that failed is.
+    private func failConnect(_ host: RemoteHost, message: String) {
+        endConnection(host.id)
         forwarders[host.id]?.disconnect()
         forwarders[host.id] = nil
         hookSockets?.close(hostId: host.id)
         remoteSocketPaths[host.id] = nil
-        handleStatusChange(.failed(failure.message(L10n.shared)), for: host)
+        handleStatusChange(.failed(message), for: host)
     }
 
     /// The host could not have a socket of its own: it does not connect,
@@ -267,7 +324,7 @@ final class RemoteManager: ObservableObject {
         let message = failure.message(L10n.shared)
         Self.log.error("remote \(host.id, privacy: .public) has no socket: \(String(describing: failure), privacy: .public)")
         reconnectPolicy.connectAborted(host.id)
-        connectTokens[host.id] = nil
+        endConnection(host.id)
         forwarders[host.id]?.disconnect()
         forwarders[host.id] = nil
         connectionStatus[host.id] = .failed(message)
@@ -281,7 +338,7 @@ final class RemoteManager: ObservableObject {
         // An explicit Disconnect: no retry, wake or network change brings the
         // host back until the user connects again.
         reconnectPolicy.userDisconnected(id)
-        connectTokens[id] = nil
+        endConnection(id)
         forwarders[id]?.disconnect()
         forwarders[id] = nil
         hookSockets?.close(hostId: id)
@@ -296,11 +353,14 @@ final class RemoteManager: ObservableObject {
 
         switch status {
         case .connected:
+            endDeadline(host.id)
             reconnectPolicy.tunnelConnected(host.id, now: now())
             cancelScheduledReconnect(id: host.id)
-            Task { await installHooks(for: host) }
+            startInstall(for: host)
         case .failed(let message):
-            installRunning[host.id] = false
+            endDeadline(host.id)
+            // The tunnel the install was for is gone; the retry installs anew.
+            stopInstall(host.id)
             lastMessage[host.id] = message
             onDisconnect?(host.id)
             // Only Auto-connect hosts retry on a timer, so a typo in a manual
@@ -313,7 +373,7 @@ final class RemoteManager: ObservableObject {
             // User-initiated disconnects go through disconnect(id:), which
             // drops the tunnel before its report arrives; this is the tunnel
             // resetting itself at the start of a retry.
-            installRunning[host.id] = false
+            stopInstall(host.id)
             onDisconnect?(host.id)
         case .connecting:
             break
@@ -418,20 +478,45 @@ final class RemoteManager: ObservableObject {
         }
     }
 
-    private func installHooks(for host: RemoteHost) async {
+    /// Installs the hooks over the tunnel this connect has just brought up.
+    /// The host shows as installing for as long as this task runs, and no
+    /// longer: the connect's end stops it, and so does its tunnel going.
+    private func startInstall(for host: RemoteHost) {
         // Only where this connect prepared the folder for the socket.
-        guard let remoteSocketPath = remoteSocketPaths[host.id] else { return }
-        let token = connectTokens[host.id]
+        guard let token = connections[host.id]?.token,
+              let remoteSocketPath = remoteSocketPaths[host.id] else { return }
         let tunnel = forwarders[host.id]
+        connections[host.id]?.install?.cancel()
         installRunning[host.id] = true
-        let result = await installRemoteHooks(host, remoteSocketPath)
+        connections[host.id]?.install = Task {
+            let result = await installRemoteHooks(host, remoteSocketPath)
+            // Stopped (its connect ended, or its tunnel went) or replaced:
+            // what it found is not this connect's news.
+            guard !Task.isCancelled, self.connections[host.id]?.token == token else { return }
+            self.installFinished(result, for: host, tunnel: tunnel)
+        }
+    }
+
+    /// The connect is up, or has failed: it needs no deadline any more.
+    private func endDeadline(_ id: String) {
+        connections[id]?.deadline?.cancel()
+        connections[id]?.deadline = nil
+    }
+
+    private func stopInstall(_ id: String) {
+        connections[id]?.install?.cancel()
+        connections[id]?.install = nil
+        installRunning[id] = false
+    }
+
+    private func installFinished(_ result: RemoteInstallResult, for host: RemoteHost, tunnel: (any RemoteTunnel)?) {
+        connections[host.id]?.install = nil
         installRunning[host.id] = false
         if let problem = result.socketProblem {
             // The tunnel leads to a socket nobody vouched for: it goes —
-            // unless a Disconnect or another connect has replaced it since,
-            // or it has failed on its own meanwhile (and is being retried).
-            guard token != nil, connectTokens[host.id] == token,
-                  let tunnel, forwarders[host.id] === tunnel,
+            // unless it has failed on its own meanwhile (and is being
+            // retried).
+            guard let tunnel, forwarders[host.id] === tunnel,
                   connectionStatus[host.id] == .connected else { return }
             failRemoteSocket(host, problem)
             return

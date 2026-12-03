@@ -86,12 +86,12 @@ enum SessionCardStatus: Equatable, CaseIterable {
     /// card's near-black fill.
     var color: Color {
         switch self {
-        case .needsYou: return Color(red: 1.0, green: 0.6, blue: 0.2)
-        case .working, .thinking: return Color(red: 0.3, green: 0.85, blue: 0.4)
-        case .done: return .white.opacity(0.62)
-        case .idle: return .white.opacity(0.55)
-        case .stopped: return Color(red: 1.0, green: 0.55, blue: 0.4)
-        case .error: return Color(red: 1.0, green: 0.38, blue: 0.42)
+        case .needsYou: return Palette.current.needsYou
+        case .working, .thinking: return Palette.current.working
+        case .done: return Palette.ink(0.62)
+        case .idle: return Palette.ink(0.55)
+        case .stopped: return Palette.current.stopped
+        case .error: return Palette.current.error
         }
     }
 
@@ -99,8 +99,8 @@ enum SessionCardStatus: Equatable, CaseIterable {
     /// finished sessions doesn't read as a column of alerts.
     var railColor: Color {
         switch self {
-        case .done: return .white.opacity(0.28)
-        case .idle: return .white.opacity(0.16)
+        case .done: return Palette.ink(0.28)
+        case .idle: return Palette.ink(0.16)
         default: return color
         }
     }
@@ -154,6 +154,43 @@ enum SessionListOrdering {
             rank[id] = index
         }
         return rank
+    }
+
+    /// "Only list Claude Desktop sessions" (Settings → Appearance): a Claude
+    /// Code session stays on the list only when it runs inside the Claude
+    /// desktop app — a Code-tab session (it carries the app's host session
+    /// id) or a Cowork one (its host bundle is the app). Terminal, IDE and
+    /// headless (`claude -p`) runs drop off. Other agents are not what the
+    /// switch is about and stay listed.
+    static func isListed(_ session: SessionSnapshot, desktopOnly: Bool) -> Bool {
+        guard desktopOnly, session.isClaude else { return true }
+        return session.claudeDesktopSessionId != nil
+            || session.termBundleId == AppState.claudeDesktopBundleId
+    }
+
+    /// The sessions the expanded list shows. With `desktopOnly`, a session
+    /// `isListed` leaves out still shows while it needs the user — a request
+    /// of its waits (`requestSessionIds`) or it waits on one elsewhere — so
+    /// it is answered in the list like any other, whatever opens by itself.
+    /// A child session (#378) goes with the session that spawned it: a
+    /// Code-tab session's child is part of the work the user listed.
+    static func listedIds(
+        _ sessions: [String: SessionSnapshot],
+        desktopOnly: Bool,
+        requestSessionIds: Set<String>
+    ) -> Set<String> {
+        guard desktopOnly else { return Set(sessions.keys) }
+        return Set(sessions.keys.filter { isShown($0, in: sessions, requestSessionIds: requestSessionIds) })
+    }
+
+    /// `listedIds` for one session, with the switch on.
+    static func isShown(_ id: String, in sessions: [String: SessionSnapshot], requestSessionIds: Set<String>) -> Bool {
+        guard let session = sessions[id] else { return false }
+        let parentIsListed = session.parentSessionId
+            .flatMap { sessions[$0] }
+            .map { isListed($0, desktopOnly: true) } ?? false
+        return isListed(session, desktopOnly: true) || parentIsListed
+            || requestSessionIds.contains(id) || SessionCardStatus(session) == .needsYou
     }
 }
 
@@ -278,13 +315,39 @@ struct SessionOrderFreeze: Equatable {
 }
 
 extension AppState {
-    /// Session ids in the expanded list's live (unfrozen) order.
-    func sessionListOrder() -> [String] {
+    /// Whether "Only list Claude Desktop sessions" is on.
+    nonisolated static func listsOnlyClaudeDesktopSessions(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: SettingsKey.listOnlyClaudeDesktopSessions)
+    }
+
+    /// Session ids in the expanded list's live (unfrozen) order. With
+    /// `desktopOnly`, Claude Code sessions run outside the desktop app are
+    /// left out (`SessionListOrdering.isListed`).
+    func sessionListOrder(desktopOnly: Bool = AppState.listsOnlyClaudeDesktopSessions()) -> [String] {
         let rank = SessionListOrdering.requestRank(
             permissionSessionIds: permissionQueue.map { $0.event.sessionId ?? "default" },
             questionSessionIds: questionQueue.map { $0.event.sessionId ?? "default" }
         )
-        return SessionListOrdering.order(sessions, requestRank: rank)
+        guard desktopOnly else { return SessionListOrdering.order(sessions, requestRank: rank) }
+        let listed = listedSessionIds(desktopOnly: true)
+        return SessionListOrdering.order(sessions.filter { listed.contains($0.key) }, requestRank: rank)
+    }
+
+    /// The sessions the expanded list shows (`SessionListOrdering.listedIds`).
+    func listedSessionIds(desktopOnly: Bool = AppState.listsOnlyClaudeDesktopSessions()) -> Set<String> {
+        SessionListOrdering.listedIds(sessions, desktopOnly: desktopOnly, requestSessionIds: requestSessionIds)
+    }
+
+    /// Whether the expanded list shows `sessionId` — always, with the switch off.
+    func isInSessionList(_ sessionId: String) -> Bool {
+        guard Self.listsOnlyClaudeDesktopSessions() else { return true }
+        return SessionListOrdering.isShown(sessionId, in: sessions, requestSessionIds: requestSessionIds)
+    }
+
+    /// Sessions with an approval or a question queued.
+    private var requestSessionIds: Set<String> {
+        Set(permissionQueue.map { $0.event.sessionId ?? "default" }
+            + questionQueue.map { $0.event.sessionId ?? "default" })
     }
 }
 
@@ -319,9 +382,8 @@ enum CompactSessionRowMetrics {
     /// Width of the status-word column: the widest word in the current
     /// language, so the words line up in a column whatever the language.
     static func statusColumnWidth(fontSize: CGFloat) -> CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
         let widest = SessionCardStatus.allCases
-            .map { ($0.label as NSString).size(withAttributes: [.font: font]).width }
+            .map { MonospacedTextMetrics.width(of: $0.label, fontSize: fontSize) }
             .max() ?? 0
         return (widest + 2).rounded(.up)
     }
@@ -336,9 +398,8 @@ enum CompactSessionRowMetrics {
     /// Width of the project column: the widest name on screen, capped so the
     /// activity keeps most of the row.
     static func projectColumnWidth(names: [String], fontSize: CGFloat, cap: CGFloat) -> CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
         let widest = names
-            .map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+            .map { MonospacedTextMetrics.width(of: $0, fontSize: fontSize) }
             .max() ?? 0
         return min(max(48, (widest + 2).rounded(.up)), cap)
     }
