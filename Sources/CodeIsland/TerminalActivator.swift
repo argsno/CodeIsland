@@ -269,8 +269,9 @@ struct TerminalActivator {
             termApp = resolved
         } else {
             let raw = session.termApp ?? ""
-            // "tmux" / "screen" etc. are not GUI apps — fall back to scanning
-            if raw.isEmpty || raw.lowercased() == "tmux" || raw.lowercased() == "screen" {
+            // "tmux" / "screen" / "herdr" etc. are not GUI apps — fall back to scanning
+            if raw.isEmpty || raw.lowercased() == "tmux" || raw.lowercased() == "screen"
+                || raw.lowercased() == "herdr" {
                 termApp = detectRunningTerminal()
             } else {
                 termApp = raw
@@ -659,9 +660,8 @@ struct TerminalActivator {
                 end repeat
             end if
 
-            -- 2) TTY: Ghostty does not currently expose a `tty` property (only uuid,
-            -- title, working directory). This block is kept for future-proofing and
-            -- silently skips via try if the property doesn't exist.
+            -- 2) TTY: Ghostty exposes `tty` (Gtty) on each terminal; the try
+            -- keeps a build without it falling through to the matches below.
             \(tty.map { t in
                 let escaped = escapeAppleScript(t)
                 return """
@@ -1545,18 +1545,26 @@ struct TerminalActivator {
         session: SessionSnapshot,
         sessionId: String?
     ) -> Bool {
-        guard HerdrController.shouldRoute(session),
-              let identity = HerdrController.identity(from: session) else {
-            return false
-        }
+        guard HerdrController.isHerdrHosted(session) else { return false }
+        let identity = HerdrController.identity(from: session)
         DispatchQueue.global(qos: .userInitiated).async {
-            if HerdrController.focus(identity) {
-                if let bundleId = herdrHostBundleId(for: session) {
-                    DispatchQueue.main.async {
-                        raiseAppWithoutQuickTerminal(bundleId: bundleId)
-                    }
+            // Resolved before the focus: Herdr may have lost the pane since the
+            // hook (it was closed), and the window is then still worth raising.
+            let target = HerdrController.hostTarget(
+                for: session,
+                facts: liveHerdrHostFacts(),
+                terminals: knownTerminals
+            )
+            let focused = identity.map { HerdrController.focus($0) } ?? false
+            if let target {
+                DispatchQueue.main.async {
+                    activateHerdrHost(target, cwd: session.cwd)
                 }
-            } else {
+            } else if !focused, !HerdrController.isHerdrTerminal(session) {
+                // Nothing on this Mac names the window, but the card does name
+                // a terminal app: let the ordinary jump raise it. A card whose
+                // terminal is Herdr itself (`TERM_PROGRAM=herdr`) names no app
+                // of its own, and guessing one would open the wrong window.
                 DispatchQueue.main.async {
                     activate(session: session, sessionId: sessionId, allowHerdr: false)
                 }
@@ -1565,15 +1573,84 @@ struct TerminalActivator {
         return true
     }
 
-    private static func herdrHostBundleId(for session: SessionSnapshot) -> String? {
-        if let bundleId = session.termBundleId, !bundleId.isEmpty {
-            return bundleId
+    /// Raises Rex and selects the block the Herdr client runs in. `rex focus`
+    /// picks the session and window itself, so a Herdr pane in a window the
+    /// app is not currently showing still comes forward.
+    private static func activateRexBlock(blockId: String, serverAddress: String?, binDir: String?) {
+        activateByBundleId(RexController.bundleId)
+        let identity = RexRoutingIdentity(blockId: blockId, serverAddress: serverAddress, binDir: binDir)
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = RexController.focus(identity)
         }
-        guard let app = session.termApp?.lowercased() else { return nil }
-        return knownTerminals.first { terminal in
-            let name = terminal.name.lowercased()
-            return app == name || app == "\(name).app"
-        }?.bundleId
+    }
+
+    /// Raises the window that holds the Herdr client, and its tab when the
+    /// terminal can select one by tty.
+    ///
+    /// The tty is the client's own, which is what every one of these
+    /// actuators matches on (tmux does the same with its client tty). The rest
+    /// — cmux, kitty, Tern, Rex, Warp, an IDE — needs pane ids their own APIs
+    /// take and Herdr's env does not carry, so the app is as far as a click
+    /// reaches there.
+    private static func activateHerdrHost(_ target: HerdrController.HostTarget, cwd: String?) {
+        // A client started from Rex names its block, and Rex on its own may
+        // still be showing another one: selecting the block is what puts the
+        // Herdr pane back in sight.
+        if let blockId = target.rexBlockId {
+            activateRexBlock(
+                blockId: blockId,
+                serverAddress: target.rexServer,
+                binDir: target.rexBinDir
+            )
+            return
+        }
+        // Raised first: selecting a tab runs AppleScript, which does nothing at
+        // all until the user has allowed CodeIsland to control that terminal, and
+        // a click that only changed Herdr's own focus would then look dead.
+        raiseAppWithoutQuickTerminal(bundleId: target.bundleId)
+        // Without the client's tty there is no exact tab to select, and the
+        // fallbacks the actuators use below (working directory, title) can land
+        // on a different window; the app itself is the honest answer then.
+        guard let tty = target.clientTty else { return }
+        switch target.bundleId {
+        case "com.googlecode.iterm2":
+            activateITermByTtyOrCwd(tty: tty, cwd: cwd)
+        case "com.mitchellh.ghostty":
+            activateGhostty(cwd: cwd, tty: tty)
+        case "com.apple.Terminal":
+            activateTerminalApp(ttyPath: tty, cwd: cwd)
+        case "fun.tw93.kaku":
+            activateKaku(ttyPath: tty, cwd: cwd)
+        case "com.github.wez.wezterm":
+            activateWezTerm(ttyPath: tty, cwd: cwd)
+        default:
+            break
+        }
+    }
+
+    /// What Herdr's host resolution reads from this Mac: the process table,
+    /// the running apps, and the windows in front-to-back order.
+    private static func liveHerdrHostFacts() -> HerdrController.HostFacts {
+        var facts = HerdrController.HostFacts(processes: HerdrController.processFacts())
+        for app in NSWorkspace.shared.runningApplications {
+            guard let bundleId = app.bundleIdentifier, !bundleId.isEmpty else { continue }
+            facts.appBundleByPid[app.processIdentifier] = bundleId
+        }
+        facts.frontmostBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        facts.windowOwnerPidsFrontToBack = windowOwnerPidsFrontToBack()
+        return facts
+    }
+
+    /// Window owners from the front of the screen to the back. With several
+    /// Herdr clients attached, the one the user is looking at is the one whose
+    /// window is on top.
+    private static func windowOwnerPidsFrontToBack() -> [pid_t] {
+        guard let windows = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+        ) as? [[String: Any]] else { return [] }
+        return windows.compactMap { window in
+            (window[kCGWindowOwnerPID as String] as? NSNumber).map { pid_t($0.int32Value) }
+        }
     }
 
     // MARK: - Activate by bundle ID
