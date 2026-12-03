@@ -114,6 +114,37 @@ enum ProcessTable {
         return pid_t(info.pbi_ppid)
     }
 
+    /// Parent of every process at once, from `KERN_PROC_ALL`.
+    ///
+    /// `proc_pidinfo` refuses some processes — a `login` still owned by root,
+    /// for one — and a walk up a process tree that reads parents one pid at a
+    /// time then stops one level below the terminal app.
+    static func parentPids() -> [pid_t: pid_t] {
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
+        var size = 0
+        guard sysctl(&mib, 4, nil, &size, nil, 0) == 0, size > 0 else { return [:] }
+        var capacity = size / MemoryLayout<kinfo_proc>.size + 32
+        // The table can grow between the two calls; a second read with room to
+        // spare beats answering with nothing.
+        for _ in 0..<2 {
+            var buffer = [kinfo_proc](repeating: kinfo_proc(), count: capacity)
+            var readSize = capacity * MemoryLayout<kinfo_proc>.size
+            let read = buffer.withUnsafeMutableBytes { bytes in
+                sysctl(&mib, 4, bytes.baseAddress, &readSize, nil, 0)
+            }
+            if read != 0 {
+                capacity *= 2
+                continue
+            }
+            var parents: [pid_t: pid_t] = [:]
+            for info in buffer.prefix(readSize / MemoryLayout<kinfo_proc>.size) {
+                parents[info.kp_proc.p_pid] = info.kp_eproc.e_ppid
+            }
+            return parents
+        }
+        return [:]
+    }
+
     static func liveProcessIdentity(for pid: pid_t) -> ProcessIdentity? {
         guard pid > 0, kill(pid, 0) == 0 else { return nil }
         return ProcessIdentity(pid: pid, startTime: getProcessStartTime(pid))

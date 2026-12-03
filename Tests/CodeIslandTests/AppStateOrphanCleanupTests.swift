@@ -38,4 +38,18 @@ final class AppStateOrphanCleanupTests: XCTestCase {
         // PID 0 is the kernel; proc_pidinfo on -1 must fail cleanly.
         XCTAssertNil(ProcessTable.parentPid(of: -1))
     }
+
+    func testParentPidMapCoversPidsProcPidinfoRefuses() {
+        let parents = ProcessTable.parentPids()
+        XCTAssertEqual(parents[getpid()], getppid())
+        // A root-owned `login` answers to nobody through proc_pidinfo; the
+        // bulk read still has its parent, which is what a walk up to the
+        // terminal app needs.
+        let logins = ProcessTable.allProcessIds().filter {
+            ProcessTable.executablePath(for: $0)?.hasSuffix("/usr/bin/login") == true
+        }
+        for login in logins {
+            XCTAssertNotNil(parents[login], "pid \(login)")
+        }
+    }
 }

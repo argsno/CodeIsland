@@ -216,4 +216,248 @@ final class HerdrControllerTests: XCTestCase {
             XCTAssertFalse(HerdrController.shouldRoute(card), "\(name) \(extra)")
         }
     }
+
+    // MARK: - Which window shows the pane
+
+    private let terminals: [(name: String, bundleId: String)] = [
+        ("Ghostty", "com.mitchellh.ghostty"),
+        ("iTerm2", "com.googlecode.iterm2"),
+        ("Rex", "com.superlogical.rex"),
+    ]
+
+    /// A Herdr pane's card: Herdr names itself as the terminal and carries no
+    /// bundle id of its own (the pane env has none to carry).
+    private func herdrSession() -> SessionSnapshot {
+        var session = SessionSnapshot()
+        session.herdrPaneId = "w1:p1"
+        session.herdrSocketPath = "/tmp/herdr.sock"
+        session.termApp = "herdr"
+        return session
+    }
+
+    private func client(
+        _ pid: pid_t,
+        under parent: pid_t,
+        tty: String? = "/dev/ttys008",
+        args: [String] = ["/opt/homebrew/bin/herdr"]
+    ) -> HerdrController.ProcessFacts {
+        HerdrController.ProcessFacts(
+            pid: pid,
+            parentPid: parent,
+            executablePath: "/opt/homebrew/bin/herdr",
+            arguments: args,
+            tty: tty
+        )
+    }
+
+    private func process(_ pid: pid_t, parent: pid_t?, path: String?) -> HerdrController.ProcessFacts {
+        HerdrController.ProcessFacts(pid: pid, parentPid: parent, executablePath: path)
+    }
+
+    /// herdr `client` under a shell under a login process under the terminal
+    /// app, the shape every terminal on this Mac gives its panes.
+    private func terminalChain(
+        clientPid: pid_t,
+        appPid: pid_t,
+        appPath: String,
+        tty: String? = "/dev/ttys008"
+    ) -> [HerdrController.ProcessFacts] {
+        [
+            client(clientPid, under: clientPid + 1, tty: tty),
+            process(clientPid + 1, parent: clientPid + 2, path: "/bin/zsh"),
+            process(clientPid + 2, parent: appPid, path: "/usr/bin/login"),
+            process(appPid, parent: 1, path: appPath),
+        ]
+    }
+
+    func testHostTargetFollowsTheClientToItsTerminal() {
+        let facts = HerdrController.HostFacts(
+            processes: terminalChain(clientPid: 500, appPid: 600, appPath: "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
+            appBundleByPid: [600: "com.mitchellh.ghostty"]
+        )
+
+        XCTAssertEqual(
+            HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals),
+            HerdrController.HostTarget(bundleId: "com.mitchellh.ghostty", clientTty: "/dev/ttys008")
+        )
+    }
+
+    /// Rex's PTY host is a helper app inside its support folder, never one of
+    /// the running apps, so the walk has to recognise it by its path.
+    func testHostTargetRecognisesRexsPtyHost() {
+        let rexServer = NSHomeDirectory()
+            + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+        let facts = HerdrController.HostFacts(
+            processes: terminalChain(clientPid: 500, appPid: 900, appPath: rexServer),
+            appBundleByPid: [900: "com.superlogical.rex"]
+        )
+
+        XCTAssertEqual(
+            HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals),
+            HerdrController.HostTarget(bundleId: "com.superlogical.rex", clientTty: "/dev/ttys008")
+        )
+    }
+
+    /// A client started through a wrapper (a script's `sh`) sits under more
+    /// than just its shell; the walk goes on to the terminal either way.
+    func testHostTargetWalksPastAWrapperProcess() {
+        let processes: [HerdrController.ProcessFacts] = [
+            client(500, under: 501),
+            process(501, parent: 502, path: "/bin/sh"),
+            process(502, parent: 503, path: "/bin/zsh"),
+            process(503, parent: 504, path: "/usr/bin/login"),
+            process(504, parent: 600, path: "/bin/zsh"),
+            process(600, parent: 1, path: "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
+        ]
+        let facts = HerdrController.HostFacts(
+            processes: processes,
+            appBundleByPid: [600: "com.mitchellh.ghostty"]
+        )
+
+        XCTAssertEqual(
+            HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals)?.bundleId,
+            "com.mitchellh.ghostty"
+        )
+    }
+
+    /// Two clients attached to the same Herdr server, in two terminals: the
+    /// window to raise is the one the user is in.
+    func testHostTargetPrefersTheFrontmostClient() {
+        let facts = HerdrController.HostFacts(
+            processes: terminalChain(clientPid: 500, appPid: 600, appPath: "/Applications/Ghostty.app/Contents/MacOS/ghostty", tty: "/dev/ttys008")
+                + terminalChain(clientPid: 700, appPid: 800, appPath: "/Applications/iTerm.app/Contents/MacOS/iTerm2", tty: "/dev/ttys009"),
+            appBundleByPid: [600: "com.mitchellh.ghostty", 800: "com.googlecode.iterm2"],
+            frontmostBundleId: "com.googlecode.iterm2"
+        )
+
+        let target = HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals)
+        XCTAssertEqual(target?.bundleId, "com.googlecode.iterm2")
+        XCTAssertEqual(target?.clientTty, "/dev/ttys009")
+    }
+
+    /// The island is what the click lands on, so the frontmost app can be the
+    /// island itself: fall back to the topmost window among the clients.
+    func testHostTargetFallsBackToTheTopmostWindow() {
+        let facts = HerdrController.HostFacts(
+            processes: terminalChain(clientPid: 500, appPid: 600, appPath: "/Applications/Ghostty.app/Contents/MacOS/ghostty", tty: "/dev/ttys008")
+                + terminalChain(clientPid: 700, appPid: 800, appPath: "/Applications/iTerm.app/Contents/MacOS/iTerm2", tty: "/dev/ttys009"),
+            appBundleByPid: [600: "com.mitchellh.ghostty", 800: "com.googlecode.iterm2"],
+            windowOwnerPidsFrontToBack: [4211, 800, 600]
+        )
+
+        XCTAssertEqual(
+            HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals)?.bundleId,
+            "com.googlecode.iterm2"
+        )
+    }
+
+    /// Two windows of one terminal: raising the app covers both, so the answer
+    /// is exact even with nothing to order the windows.
+    func testHostTargetIsExactWithSeveralClientsInOneApp() {
+        let facts = HerdrController.HostFacts(
+            processes: terminalChain(clientPid: 500, appPid: 600, appPath: "/Applications/Ghostty.app/Contents/MacOS/ghostty", tty: "/dev/ttys008")
+                + terminalChain(clientPid: 700, appPid: 600, appPath: "/Applications/Ghostty.app/Contents/MacOS/ghostty", tty: "/dev/ttys009"),
+            appBundleByPid: [600: "com.mitchellh.ghostty"]
+        )
+
+        XCTAssertEqual(
+            HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals),
+            HerdrController.HostTarget(bundleId: "com.mitchellh.ghostty", clientTty: nil)
+        )
+    }
+
+    /// Two different terminals and nothing that says which one is in front:
+    /// raising either could be the wrong window, so nothing is raised.
+    func testHostTargetRefusesToGuessBetweenTwoTerminals() {
+        let facts = HerdrController.HostFacts(
+            processes: terminalChain(clientPid: 500, appPid: 600, appPath: "/Applications/Ghostty.app/Contents/MacOS/ghostty", tty: "/dev/ttys008")
+                + terminalChain(clientPid: 700, appPid: 800, appPath: "/Applications/iTerm.app/Contents/MacOS/iTerm2", tty: "/dev/ttys009"),
+            appBundleByPid: [600: "com.mitchellh.ghostty", 800: "com.googlecode.iterm2"]
+        )
+
+        XCTAssertNil(HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals))
+    }
+
+    func testHostTargetWithoutAClientUsesWhatTheCardRecorded() {
+        var session = herdrSession()
+        XCTAssertNil(HerdrController.hostTarget(for: session, facts: HerdrController.HostFacts(), terminals: terminals))
+
+        session.termBundleId = "com.apple.Terminal"
+        XCTAssertEqual(
+            HerdrController.hostTarget(for: session, facts: HerdrController.HostFacts(), terminals: terminals),
+            HerdrController.HostTarget(bundleId: "com.apple.Terminal", clientTty: nil)
+        )
+
+        session.termBundleId = nil
+        session.termApp = "iTerm2"
+        XCTAssertEqual(
+            HerdrController.hostTarget(for: session, facts: HerdrController.HostFacts(), terminals: terminals)?.bundleId,
+            "com.googlecode.iterm2"
+        )
+    }
+
+    func testHostTargetIgnoresServersAndOneShotCalls() {
+        let processes: [HerdrController.ProcessFacts] = [
+            client(500, under: 501, tty: "/dev/ttys010", args: ["/opt/homebrew/bin/herdr", "server"]),
+            client(600, under: 601, tty: "/dev/ttys011", args: ["/opt/homebrew/bin/herdr", "agent", "focus", "w1:p1"]),
+            client(700, under: 701, tty: "??", args: ["/opt/homebrew/bin/herdr"]),
+            process(501, parent: 900, path: "/bin/zsh"),
+            process(900, parent: 1, path: "/Applications/Ghostty.app/Contents/MacOS/ghostty"),
+        ]
+        let facts = HerdrController.HostFacts(processes: processes, appBundleByPid: [900: "com.mitchellh.ghostty"])
+
+        XCTAssertNil(HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals))
+    }
+
+    /// A client whose parent chain names no app leaves nothing to raise, and
+    /// what the card recorded is the stale bundle of wherever the server was
+    /// started — not a window the pane is in.
+    func testHostTargetDoesNotFallBackToStaleEnvWhenAClientExists() {
+        var session = herdrSession()
+        session.termBundleId = "com.apple.Terminal"
+        let processes: [HerdrController.ProcessFacts] = [
+            client(500, under: 501),
+            process(501, parent: 1, path: "/bin/sh"),
+        ]
+        let facts = HerdrController.HostFacts(processes: processes)
+
+        XCTAssertNil(HerdrController.hostTarget(for: session, facts: facts, terminals: terminals))
+    }
+
+    func testHerdrTerminalIsThePanesOwnName() {
+        var session = SessionSnapshot()
+        XCTAssertFalse(HerdrController.isHerdrTerminal(session))
+
+        for name in ["herdr", "Herdr", "HERDR.app"] {
+            session.termApp = name
+            XCTAssertTrue(HerdrController.isHerdrTerminal(session), name)
+        }
+
+        session.termApp = "Ghostty"
+        XCTAssertFalse(HerdrController.isHerdrTerminal(session))
+    }
+
+    /// A card whose route was lost (an older hook, a plugin that does not
+    /// forward it) still belongs to Herdr — unless a multiplexer inside it
+    /// claims the click first.
+    func testLostRouteStillBelongsToHerdr() {
+        var session = SessionSnapshot()
+        session.termApp = "herdr"
+        XCTAssertTrue(HerdrController.isHerdrHosted(session))
+
+        session.tmuxPane = "%1"
+        XCTAssertFalse(HerdrController.isHerdrHosted(session), "tmux owns the click")
+        session.tmuxPane = nil
+        session.zellijPaneId = "3"
+        XCTAssertFalse(HerdrController.isHerdrHosted(session), "zellij owns the click")
+        session.zellijPaneId = nil
+        session.hostHarness = HostHarness(kind: .t3Code, surface: .browser, serverPid: 42, browserOrigin: "https://t3.example")
+        XCTAssertFalse(HerdrController.isHerdrHosted(session), "the harness owns the click")
+
+        var routed = SessionSnapshot()
+        routed.herdrPaneId = "w1:p1"
+        routed.herdrSocketPath = "/tmp/herdr.sock"
+        routed.tmuxPane = "%1"
+        XCTAssertFalse(HerdrController.isHerdrHosted(routed), "a route does not outrank tmux")
+    }
 }

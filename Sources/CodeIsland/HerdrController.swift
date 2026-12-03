@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import CodeIslandCore
 
 struct HerdrRoutingIdentity: Equatable {
@@ -71,6 +72,215 @@ enum HerdrController {
             return false
         }
         return agent["focused"] as? Bool == true
+    }
+
+    // MARK: - The window that shows the pane
+
+    /// One process as the client walk needs it. `arguments` and `tty` are
+    /// filled for Herdr's own processes only; the rest of the table is there
+    /// to walk parents.
+    struct ProcessFacts: Equatable {
+        let pid: pid_t
+        let parentPid: pid_t?
+        let executablePath: String?
+        var arguments: [String] = []
+        var tty: String? = nil
+    }
+
+    /// This Mac as the host resolution sees it, so the resolver can be tested
+    /// without one.
+    struct HostFacts: Equatable {
+        var processes: [ProcessFacts] = []
+        var appBundleByPid: [pid_t: String] = [:]
+        var frontmostBundleId: String? = nil
+        var windowOwnerPidsFrontToBack: [pid_t] = []
+    }
+
+    /// The terminal app whose window shows the pane, plus the Herdr client's
+    /// tty when the process table named it — what a tab-level switch matches
+    /// on.
+    struct HostTarget: Equatable {
+        let bundleId: String
+        let clientTty: String?
+    }
+
+    /// The window a click should raise: the terminal app running the Herdr
+    /// client that shows the pane.
+    ///
+    /// The pane's own env cannot answer this. Herdr names itself in every pane
+    /// (`TERM_PROGRAM=herdr`) and carries no `__CFBundleIdentifier` of its own,
+    /// so with several terminals open nothing there says which window the pane
+    /// is in — and what the env does carry (a bundle inherited when the server
+    /// started) goes stale the moment the user attaches from another terminal.
+    /// The client process is the ground truth: its tty belongs to exactly one
+    /// terminal app.
+    static func hostTarget(
+        for session: SessionSnapshot,
+        facts: HostFacts,
+        terminals: [(name: String, bundleId: String)]
+    ) -> HostTarget? {
+        guard !session.isRemote else { return nil }
+        let clients = facts.processes.filter(isClientProcess)
+        // A client that is attached but whose window nothing names is not an
+        // invitation to guess: what the card carries is the bundle of wherever
+        // the server was started, which is only current when nothing is attached.
+        if !clients.isEmpty { return clientHostTarget(clients, facts: facts) }
+        // No client to follow — detached, or the table could not be read. What
+        // the card recorded is then all there is, and it is only ever a guess
+        // about which terminal the user is in.
+        if let bundleId = trimmed(session.termBundleId), !bundleId.isEmpty {
+            return HostTarget(bundleId: bundleId, clientTty: nil)
+        }
+        guard let app = trimmed(session.termApp)?.lowercased(), !app.isEmpty else { return nil }
+        guard let match = terminals.first(where: { terminal in
+            let name = terminal.name.lowercased()
+            return app == name || app == "\(name).app"
+        }) else { return nil }
+        return HostTarget(bundleId: match.bundleId, clientTty: nil)
+    }
+
+    /// Whether the card names Herdr itself as its terminal — true for every
+    /// card of a Herdr pane, whose env says `TERM_PROGRAM=herdr`. Such a card
+    /// has no terminal app of its own to fall back to when its pane cannot be
+    /// found.
+    static func isHerdrTerminal(_ session: SessionSnapshot) -> Bool {
+        guard let app = trimmed(session.termApp)?.lowercased() else { return false }
+        return app == "herdr" || app == "herdr.app"
+    }
+
+    /// Whether a click belongs to Herdr: a route to a pane, or a card Herdr
+    /// named for itself when nothing inner claims it — the route can be lost
+    /// (an older hook, a plugin that does not forward it) while the pane is
+    /// still there. The multiplexer precedence is `shouldRoute`'s.
+    static func isHerdrHosted(_ session: SessionSnapshot) -> Bool {
+        if shouldRoute(session) { return true }
+        return isHerdrTerminal(session)
+            && session.hostHarness == nil
+            && session.tmuxPane?.isEmpty != false
+            && session.zellijPaneId?.isEmpty != false
+    }
+
+    /// The whole process table, with arguments and tty read only for processes
+    /// that could be a Herdr client. Meant for a background queue: it is a few
+    /// libproc calls per process.
+    static func processFacts(
+        processIds: () -> [pid_t] = ProcessTable.allProcessIds,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        parentPids: () -> [pid_t: pid_t] = ProcessTable.parentPids,
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) },
+        tty: (pid_t) -> String? = { ProcessRunner.ttyForPid($0) }
+    ) -> [ProcessFacts] {
+        // One bulk read: reading a parent per pid leaves nothing to walk
+        // through below the shell when the kernel refuses that pid.
+        let parents = parentPids()
+        return processIds().map { pid in
+            let path = executablePath(pid)
+            let isHerdr = path.map { ($0 as NSString).lastPathComponent == "herdr" } ?? false
+            return ProcessFacts(
+                pid: pid,
+                parentPid: parents[pid],
+                executablePath: path,
+                arguments: isHerdr ? (arguments(pid) ?? []) : [],
+                tty: isHerdr ? tty(pid) : nil
+            )
+        }
+    }
+
+    /// Herdr's subcommands: a process that runs one is a server or a one-shot
+    /// call (`agent focus`), never an attached client.
+    private static let oneshotArguments: Set<String> = [
+        "agent", "api", "channel", "completion", "config", "integration", "machine",
+        "notification", "pane", "server", "session", "status", "tab", "update",
+        "worktree", "workspace",
+        "--help", "-h", "--version", "-v", "--skill", "--default-config", "--handoff",
+    ]
+
+    private static func clientHostTarget(
+        _ clients: [ProcessFacts],
+        facts: HostFacts
+    ) -> HostTarget? {
+        let byPid = Dictionary(facts.processes.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+
+        var candidates: [HostTarget] = []
+        var candidatePids: [pid_t] = []
+        for client in clients {
+            guard let host = hostApp(for: client, processes: byPid, appBundleByPid: facts.appBundleByPid) else { continue }
+            candidates.append(HostTarget(bundleId: host.bundleId, clientTty: client.tty))
+            candidatePids.append(host.appPid ?? 0)
+        }
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0] }
+
+        // Several clients are attached to the same server, and they all show
+        // the pane a focus command selects. What is left to choose is which of
+        // their windows to raise: the one in front, or else the one whose
+        // window is topmost on screen.
+        if let frontmost = facts.frontmostBundleId,
+           let found = candidates.first(where: { $0.bundleId == frontmost }) {
+            return found
+        }
+        for owner in facts.windowOwnerPidsFrontToBack {
+            if let index = candidatePids.firstIndex(of: owner), owner != 0 {
+                return candidates[index]
+            }
+        }
+        // Raising one app covers every client in it, so that is still exact;
+        // two different apps with nothing to order them is a guess.
+        let bundles = Set(candidates.map(\.bundleId))
+        guard bundles.count == 1, let only = bundles.first else { return nil }
+        return HostTarget(bundleId: only, clientTty: nil)
+    }
+
+    private static func hostApp(
+        for client: ProcessFacts,
+        processes: [pid_t: ProcessFacts],
+        appBundleByPid: [pid_t: String]
+    ) -> (bundleId: String, appPid: pid_t?)? {
+        var current: pid_t? = client.pid
+        var seen = Set<pid_t>()
+        // The client sits under its shell, a login process and any wrapper
+        // script before the terminal app. A multiplexer is not on that chain:
+        // tmux and zellij reparent their panes to a detached server, so a card
+        // inside one is routed by its own tmux/zellij ids instead.
+        for _ in 0..<8 {
+            guard let pid = current, pid > 1, !seen.contains(pid), let process = processes[pid] else { return nil }
+            seen.insert(pid)
+            if let bundleId = appBundleByPid[pid] { return (bundleId, pid) }
+            if let path = process.executablePath, isRexServerPath(path) {
+                // Rex's PTY host is a helper app inside Rex's support folder,
+                // not Rex itself, so it is never one of the running apps.
+                let appPid = appBundleByPid.first { $0.value == RexController.bundleId }?.key
+                return (RexController.bundleId, appPid)
+            }
+            current = process.parentPid
+        }
+        return nil
+    }
+
+    private static func isRexServerPath(_ path: String) -> Bool {
+        path.contains("/com.superlogical.rex/RexServer/")
+    }
+
+    private static func isClientProcess(_ process: ProcessFacts) -> Bool {
+        guard let path = process.executablePath,
+              (path as NSString).lastPathComponent == "herdr" else { return false }
+        guard let tty = process.tty, isPseudoTerminal(tty) else { return false }
+        // argv[0] is the executable; anything that names a Herdr subcommand or
+        // an exit-now flag is not a client that is drawing a window.
+        return !process.arguments.dropFirst().contains { oneshotArguments.contains($0.lowercased()) }
+    }
+
+    private static func isPseudoTerminal(_ tty: String) -> Bool {
+        // `ps -o tty=` answers "??" with no terminal, "ttys003" (which
+        // `ProcessRunner.ttyForPid` prefixes) inside one.
+        (tty as NSString).lastPathComponent.hasPrefix("ttys")
+    }
+
+    private static func trimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     /// The binary run for `identity`: the one the pane's env named, when that
