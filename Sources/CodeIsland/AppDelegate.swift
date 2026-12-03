@@ -230,7 +230,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if case .sessionList = appState.surface {
-                withAnimation(NotchAnimation.close) {
+                withAnimation(NotchAnimation.panelClose) {
                     appState.surface = .collapsed
                 }
             }

@@ -84,10 +84,10 @@ extension AppState {
     func togglePanelFromShortcut(islandAway: Bool) -> PanelToggleOutcome {
         if surface.isExpanded {
             if islandAway { return .keptOpen }
-            withAnimation(NotchAnimation.close) { surface = .collapsed }
+            withAnimation(NotchAnimation.panelClose) { surface = .collapsed }
             return .collapsed
         }
-        withAnimation(NotchAnimation.open) {
+        withAnimation(NotchAnimation.panelOpen) {
             surface = .sessionList
             cancelCompletionQueue()
             if activeSessionId == nil {
@@ -103,7 +103,7 @@ extension AppState {
     func openPendingApprovalCard(sessionId: String) {
         guard visiblePermissionSessionIds.contains(sessionId) else { return }
         activeSessionId = sessionId
-        withAnimation(NotchAnimation.open) {
+        withAnimation(NotchAnimation.panelOpen) {
             surface = .approvalCard(sessionId: sessionId)
         }
     }

@@ -1492,7 +1492,7 @@ final class AppState {
         // stay up and remind like any other waiting question.
         dismissedQuestionIds.remove(request.id)
         activeSessionId = sid
-        withAnimation(NotchAnimation.open) {
+        withAnimation(NotchAnimation.panelOpen) {
             surface = .questionCard(sessionId: sid)
         }
     }
@@ -1607,7 +1607,7 @@ final class AppState {
         }
         // Interactive items first, then the next finished turn, then collapse.
         if showNextPending() || showNextQueuedCompletion() { return }
-        withAnimation(NotchAnimation.close) {
+        withAnimation(NotchAnimation.panelClose) {
             surface = .collapsed
         }
     }
@@ -2701,7 +2701,7 @@ final class AppState {
             showNextPending()
         } else {
             if case .approvalCard = surface {
-                withAnimation(NotchAnimation.close) {
+                withAnimation(NotchAnimation.panelClose) {
                     surface = .collapsed
                 }
             }
@@ -2758,7 +2758,7 @@ final class AppState {
         if firstOfBurst {
             activeSessionId = sessionId
             if Self.autoExpandOnQuestion(), shouldAutoOpenPendingSurface(for: sessionId) {
-                withAnimation(NotchAnimation.open) {
+                withAnimation(NotchAnimation.panelOpen) {
                     surface = .questionCard(sessionId: sessionId)
                 }
             }
@@ -2898,7 +2898,7 @@ final class AppState {
         if firstOfBurst {
             activeSessionId = sessionId
             if Self.autoExpandOnQuestion(), shouldAutoOpenQuestionSurface(for: event) {
-                withAnimation(NotchAnimation.open) {
+                withAnimation(NotchAnimation.panelOpen) {
                     surface = .questionCard(sessionId: sessionId)
                 }
             }
@@ -3151,7 +3151,7 @@ final class AppState {
         dismissedQuestionIds.insert(questionQueue[index].id)
 
         if case .questionCard = surface {
-            withAnimation(NotchAnimation.close) {
+            withAnimation(NotchAnimation.panelClose) {
                 surface = .collapsed
             }
         }

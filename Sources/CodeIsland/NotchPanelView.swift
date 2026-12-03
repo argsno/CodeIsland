@@ -174,8 +174,10 @@ struct NotchPanelView: View {
     }
     /// Prehover acknowledgement is only rendered on the collapsed active bar —
     /// once the surface expands (from hover or any other path) it disappears.
+    /// With panel motion off it would be a bare width/scale jump, so it waits
+    /// for the expansion instead.
     private var shouldShowPrehover: Bool {
-        showBar && !shouldShowExpanded && hoverPhase == .prehover
+        showBar && !shouldShowExpanded && hoverPhase == .prehover && NotchAnimation.panelMotionAllowed
     }
 
     private var collapsedRecapTooltip: String {
@@ -282,8 +284,8 @@ struct NotchPanelView: View {
                 performer.perform(.alignment, performanceTime: .default)
             }
         }
-        hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .expandDelayElapsed)
-        withAnimation(NotchAnimation.open) {
+        withAnimation(NotchAnimation.panelOpen) {
+            hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .expandDelayElapsed)
             appState.surface = .sessionList
             appState.cancelCompletionQueue()
             if appState.activeSessionId == nil {
@@ -295,7 +297,11 @@ struct NotchPanelView: View {
     /// Keep the list's view graph and text measurements across hover cycles.
     /// Only its revealed height animates; its internal clocks pause collapsed.
     private var retainedSessionList: some View {
-        CollapsiblePanelContent(expanded: appState.surface == .sessionList, width: expandedPanelWidth) {
+        CollapsiblePanelContent(
+            expanded: appState.surface == .sessionList,
+            width: expandedPanelWidth,
+            coverColor: IslandTheme(storedValue: islandTheme).palette.panel
+        ) {
             Line()
                 .stroke(Palette.ink(0.15), style: StrokeStyle(lineWidth: 0.5, dash: [4, 3]))
                 .frame(height: 0.5)
@@ -316,6 +322,7 @@ struct NotchPanelView: View {
                 SessionListView(
                     appState: appState,
                     onlySessionId: nil,
+                    visible: appState.surface == .sessionList,
                     reservedHeight: pending == nil ? 0 : removalBannerHeight,
                     heightAbove: notchHeight + 0.5
                 )
@@ -479,7 +486,15 @@ struct NotchPanelView: View {
             }
             .recordsCompletionCardChrome(in: cardSpace)
             .frame(width: panelWidth)
-            .clipped()
+            .clipShape(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: shouldShowExpanded ? 24 : 12,
+                    bottomTrailingRadius: shouldShowExpanded ? 24 : 12,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+            )
             // Colours are read from the theme as views draw; a theme change
             // rebuilds the tree so every one of them reads the new palette.
             .id(islandTheme)
@@ -548,7 +563,7 @@ struct NotchPanelView: View {
                         hoverTimer = nil
                         appState.deferCollapseOnMouseLeave = false
                         appState.cancelCompletionQueue()
-                        withAnimation(NotchAnimation.close) {
+                        withAnimation(NotchAnimation.panelClose) {
                             appState.surface = .collapsed
                         }
                     }
@@ -579,7 +594,7 @@ struct NotchPanelView: View {
                     } else {
                         // Immediate lightweight acknowledgement; a quick pass-through
                         // only ever plays this first stage and reverses.
-                        withAnimation(NotchAnimation.hoverPrehover) {
+                        withAnimation(NotchAnimation.panelPrehover) {
                             hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .mouseEntered)
                         }
                         // Delay full expansion to avoid accidental triggers
@@ -589,7 +604,7 @@ struct NotchPanelView: View {
                     }
                 } else {
                     // Reverse the prehover acknowledgement right away…
-                    withAnimation(NotchAnimation.hoverPrehover) {
+                    withAnimation(NotchAnimation.panelPrehover) {
                         hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .mouseExited)
                     }
                     // …and collapse an expanded panel after a grace delay so an
@@ -599,7 +614,7 @@ struct NotchPanelView: View {
                         Task { @MainActor in
                             guard !isHovered else { return }
                             hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .collapseDelayElapsed)
-                            withAnimation(NotchAnimation.close) {
+                            withAnimation(NotchAnimation.panelClose) {
                                 appState.surface = .collapsed
                             }
                         }
@@ -634,7 +649,7 @@ struct NotchPanelView: View {
         .environment(\.sessionGroupingTabsRoom, SessionGroupingTabsLayout.room(
             panelWidth: panelWidth, notchWidth: notchW, hasNotch: hasNotch
         ))
-        .animation(NotchAnimation.open, value: appState.surface)
+        .animation(NotchAnimation.panelOpen, value: appState.surface)
     }
 }
 
@@ -3035,6 +3050,14 @@ private struct SessionListView: View, Equatable {
     var appState: AppState
     /// When set, only show this session (auto-expand on completion)
     var onlySessionId: String? = nil
+    /// Whether the panel is showing this list.
+    ///
+    /// Passed in rather than read from the environment: `==` below decides
+    /// whether this body runs at all, and an environment change is skipped
+    /// there. Read from the environment, the list stayed on its hidden
+    /// snapshot for the frame the panel opened in, then swapped to the live
+    /// one — the stale-then-gone flash at the start of an opening.
+    var visible: Bool = true
     /// Height the panel shows above the list inside the window's budget (the
     /// remove-idle banner): the list scrolls that much sooner, so its footer
     /// and the panel's bottom stay in the window.
@@ -3059,7 +3082,6 @@ private struct SessionListView: View, Equatable {
     /// The order on screen is held while the pointer is over the list.
     @State private var orderFreeze = SessionOrderFreeze()
     @State private var thawTask: Task<Void, Never>?
-    @Environment(\.panelContentVisibility) private var visibility
     /// The panel window's height, which stops at the bottom of the screen.
     @Environment(CompletionCardSpace.self) private var space: CompletionCardSpace?
     /// What the list showed when it was hidden. A list kept across openings
@@ -3073,13 +3095,14 @@ private struct SessionListView: View, Equatable {
         let markedForRemoval: Set<String>
     }
 
-    private var isHidden: Bool { visibility?.isVisible == false }
+    private var isHidden: Bool { !visible }
 
     /// The panel redraws on every session update; the list itself follows
     /// what it reads (nothing, while hidden), not the panel redrawing.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.appState === rhs.appState && lhs.onlySessionId == rhs.onlySessionId
             && lhs.reservedHeight == rhs.reservedHeight && lhs.heightAbove == rhs.heightAbove
+            && lhs.visible == rhs.visible
     }
 
     private var liveMarkedForRemoval: Set<String> {
@@ -3253,7 +3276,7 @@ private struct SessionListView: View, Equatable {
                 let listed = appState.listedSessionIds(desktopOnly: desktopOnly)
                 if !listed.subtracting([only]).isEmpty {
                     SessionsExpandLink(count: listed.count) {
-                        withAnimation(NotchAnimation.open) {
+                        withAnimation(NotchAnimation.panelOpen) {
                             appState.surface = .sessionList
                             appState.cancelCompletionQueue()
                         }
@@ -3926,14 +3949,14 @@ private struct QuotaFooterLine: View {
     /// Another limits line follows: less space below this one.
     var followedByLine = false
     @ObservedObject private var l10n = L10n.shared
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
 
     static let barWidth: CGFloat = 46
 
     var body: some View {
         // Countdowns tick once a minute while the list is open, and not at
         // all while it waits, collapsed.
-        TimelineView(PanelMinuteSchedule(paused: visibility?.isVisible == false)) { context in
+        TimelineView(PanelMinuteSchedule(paused: !contentVisible)) { context in
             let now = context.date
             let tooltip = UsageFooterText.limitsTooltip(
                 snapshot, stale: error != nil, usage: usage, l10n: l10n, now: now
@@ -3979,13 +4002,13 @@ private struct CodexLimitsFooterLine: View {
     /// Another footer line sits above: less space on top.
     let followsLine: Bool
     @ObservedObject private var l10n = L10n.shared
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
 
     var body: some View {
         // Like Claude's line: once a minute while the list is open, not at all
         // while it waits under the collapsed island, and on the current
         // minute as soon as it opens.
-        TimelineView(PanelMinuteSchedule(paused: visibility?.isVisible == false)) { context in
+        TimelineView(PanelMinuteSchedule(paused: !contentVisible)) { context in
             let now = context.date
             let limits = reading.snapshot(now: now).ordered
             let tooltip = UsageFooterText.codexLimitsTooltip(reading, l10n: l10n, now: now)
@@ -4178,7 +4201,7 @@ private struct UsageSparkline: View {
 private struct ThinScrollView<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: Content
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
     /// Counts the list's openings. A list built afresh on each opening
     /// started at the top, where the cards that need you sort; one kept
     /// across openings has to go back there.
@@ -4186,10 +4209,10 @@ private struct ThinScrollView<Content: View>: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            content.background(OverlayScrollerStyle(openings: openings))
+            content.background(OverlayScrollerStyle(visible: contentVisible, openings: openings))
         }
         .frame(maxHeight: maxHeight)
-        .onChange(of: visibility?.isVisible ?? true) { _, visible in
+        .onChange(of: contentVisible) { _, visible in
             if visible { openings += 1 }
         }
     }
@@ -4199,15 +4222,23 @@ private struct ThinScrollView<Content: View>: View {
 /// scrollers. This view configures the enclosing native scroll view only;
 /// the cards and their observation stay in the existing SwiftUI hierarchy.
 private struct OverlayScrollerStyle: NSViewRepresentable {
+    /// Whether the list is on screen. Revealing it scrolls it to the top in
+    /// the same update; leaving that to the `openings` change below showed
+    /// the old offset for a frame before jumping.
+    var visible = true
     /// A change scrolls the list back to its top.
     var openings = 0
 
     final class Coordinator {
+        var visible: Bool
         var openings: Int
-        init(openings: Int) { self.openings = openings }
+        init(visible: Bool, openings: Int) {
+            self.visible = visible
+            self.openings = openings
+        }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(openings: openings) }
+    func makeCoordinator() -> Coordinator { Coordinator(visible: visible, openings: openings) }
 
     final class Probe: NSView {
         private weak var configuredScrollView: NSScrollView?
@@ -4262,7 +4293,9 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
 
     func updateNSView(_ view: Probe, context: Context) {
         view.configure()
-        if context.coordinator.openings != openings {
+        let revealed = visible && !context.coordinator.visible
+        context.coordinator.visible = visible
+        if revealed || context.coordinator.openings != openings {
             context.coordinator.openings = openings
             view.scrollToTop()
         }
@@ -4590,7 +4623,7 @@ func startNotchCardJump(
             // Auto-collapse to collapsed surface on successful jump
             await MainActor.run {
                 guard kind.matches(appState.surface) else { return }
-                withAnimation(NotchAnimation.close) {
+                withAnimation(NotchAnimation.panelClose) {
                     appState.surface = .collapsed
                 }
             }
@@ -5314,7 +5347,7 @@ private struct SessionCard: View, Equatable {
                 await MainActor.run {
                     switch appState.surface {
                     case .sessionList, .completionCard:
-                        withAnimation(NotchAnimation.close) {
+                        withAnimation(NotchAnimation.panelClose) {
                             appState.surface = .collapsed
                         }
                     default:
@@ -6074,10 +6107,10 @@ private func monogramIcon(for source: String, size: CGFloat) -> NSImage {
 /// which a list kept across openings no longer does on every opening.
 struct SessionAgeTag: View {
     let start: Date
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
 
     var body: some View {
-        TimelineView(PanelMinuteSchedule(anchor: start, paused: visibility?.isVisible == false)) { context in
+        TimelineView(PanelMinuteSchedule(anchor: start, paused: !contentVisible)) { context in
             SessionTag(Self.label(since: start, now: context.date))
         }
     }

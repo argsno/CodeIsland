@@ -1,6 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import Observation
 @testable import CodeIsland
 import CodeIslandCore
 
@@ -25,6 +26,9 @@ final class FrameClockTests: XCTestCase {
     /// The clock's 20 passes a second, with room for ticks that straddle two of
     /// `settle`'s 10 ms turns.
     private static let clockRateCeiling = 45
+
+    @Observable
+    final class ExpansionModel { var expanded = false }
 
     private var windows: [NSWindow] = []
 
@@ -222,7 +226,7 @@ final class FrameClockTests: XCTestCase {
     func testHiddenClocksHoldStillWhileAnotherClockKeepsTicking() {
         final class Seen { var hidden = 0; var visible = 0 }
         struct Scene: View {
-            let visibility: PanelContentVisibility
+            let model: ExpansionModel
             let seen: Seen
             var body: some View {
                 HStack {
@@ -230,7 +234,7 @@ final class FrameClockTests: XCTestCase {
                         let _ = seen.hidden += 1
                         Text("hidden")
                     }
-                    .environment(\.panelContentVisibility, visibility)
+                    .environment(\.panelContentVisible, model.expanded)
                     FrameClock(interval: 0.05) { _ in
                         let _ = seen.visible += 1
                         Text("visible")
@@ -238,8 +242,8 @@ final class FrameClockTests: XCTestCase {
                 }
             }
         }
-        let visibility = PanelContentVisibility(isVisible: false), seen = Seen()
-        let host = install(Scene(visibility: visibility, seen: seen), size: CGSize(width: 180, height: 30))
+        let model = ExpansionModel(), seen = Seen()
+        let host = install(Scene(model: model, seen: seen), size: CGSize(width: 180, height: 30))
         settle(host)
         seen.hidden = 0
         seen.visible = 0
@@ -247,10 +251,10 @@ final class FrameClockTests: XCTestCase {
         XCTAssertEqual(seen.hidden, 0, "a retained hidden clock still observes the shared ticker")
         XCTAssertGreaterThan(seen.visible, 2)
 
-        visibility.isVisible = true
+        model.expanded = true
         settle(host)
         XCTAssertGreaterThan(seen.hidden, 2, "the clock did not resume when revealed")
-        visibility.isVisible = false
+        model.expanded = false
         settle(host)
         seen.hidden = 0
         settle(host)

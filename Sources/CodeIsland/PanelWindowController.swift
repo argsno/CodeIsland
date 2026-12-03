@@ -467,7 +467,7 @@ class PanelWindowController: NSObject, NSWindowDelegate {
                     let clickLocation = NSEvent.mouseLocation
                     if panelFrame.contains(clickLocation) { return }
                 }
-                withAnimation(NotchAnimation.close) {
+                withAnimation(NotchAnimation.panelClose) {
                     self.appState.surface = .collapsed
                     self.appState.cancelCompletionQueue()
                 }

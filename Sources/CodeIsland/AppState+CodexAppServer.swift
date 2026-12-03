@@ -437,7 +437,7 @@ extension AppState {
         if firstOfBurst {
             activeSessionId = sessionId
             if Self.autoExpandOnQuestion() {
-                withAnimation(NotchAnimation.open) {
+                withAnimation(NotchAnimation.panelOpen) {
                     surface = .questionCard(sessionId: sessionId)
                 }
             }

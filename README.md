@@ -318,7 +318,7 @@ Antigravity's `PreToolUse` hook can refuse a tool call but can't approve one, so
 
 <br>
 
-Add a host in **Settings → Remote**. CodeIsland installs a small helper and the hooks on the server (merged into your existing config, never replacing it), and forwards events back over SSH. An optional working-directory filter keeps other people's sessions off your island on shared machines. If a tool shows `skipped`, the status line says why — usually its config directory doesn't exist on that host yet.
+Add a host in **Settings → Remote**. CodeIsland installs a small helper and the hooks on the server (merged into your existing config, never replacing it), and forwards events back over SSH. On a host that has pi or Oh My Pi, the same extension this Mac uses is written to `~/.pi/agent/extensions/` or `~/.omp/agent/extensions/`, so their sessions show up too; a blocking approval there goes through the helper, because this Mac's bridge binary cannot run on the host. An optional working-directory filter keeps other people's sessions off your island on shared machines. If a tool shows `skipped`, the status line says why — usually its config directory doesn't exist on that host yet.
 
 </details>
 

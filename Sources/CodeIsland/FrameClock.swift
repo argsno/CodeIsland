@@ -17,7 +17,7 @@ import SwiftUI
 /// and labels are moving. `interval` is rounded to a whole number of 20 fps
 /// steps for that. `content` gets the time as seconds since the reference date.
 struct FrameClock<Content: View>: View {
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
     let interval: TimeInterval
     let content: (TimeInterval) -> Content
 
@@ -27,7 +27,7 @@ struct FrameClock<Content: View>: View {
     }
 
     var body: some View {
-        FrameClockFace(beat: FrameTicker.shared.beat(every: interval), enabled: visibility?.isVisible ?? true, content: content)
+        FrameClockFace(beat: FrameTicker.shared.beat(every: interval), enabled: contentVisible, content: content)
     }
 }
 

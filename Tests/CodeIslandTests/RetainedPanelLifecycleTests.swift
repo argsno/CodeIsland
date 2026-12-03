@@ -160,7 +160,10 @@ final class RetainedPanelLifecycleTests: XCTestCase {
         XCTAssertFalse(seen.frame.intersects(host.bounds), "closed content still sits under the island")
 
         withAnimation(NotchAnimation.open) { model.expanded = true }
-        host.layoutSubtreeIfNeeded()
+        // Back in its slot one run-loop turn after the reveal starts, so
+        // SwiftUI draws it for the animation instead of reusing the empty
+        // drawing it made outside the window.
+        pump(host, for: 0.03)
         XCTAssertEqual(seen.frame.minY, 32, accuracy: 0.5, "the content is back in its slot when opening starts")
     }
 
@@ -252,6 +255,114 @@ final class RetainedPanelLifecycleTests: XCTestCase {
         XCTAssertTrue(atTop(), "the list reopened where it was left")
     }
 
+    func testTheListIsAtItsTopInTheFrameItOpens() throws {
+        // Revealing used to be followed by a scroll a frame later: the list
+        // showed the offset it was left at, then jumped to the top.
+        let panel = try RealPanel(sessions: 8, notchHeight: 32)
+        defer { panel.close() }
+        panel.state.surface = .sessionList
+        panel.settle()
+        let scroll = try XCTUnwrap(panel.scrollView())
+        let document = try XCTUnwrap(scroll.documentView)
+        let clip = scroll.contentView
+        func atTop() -> Bool {
+            document.isFlipped ? clip.bounds.minY < 0.5 : clip.bounds.maxY > document.frame.height - 0.5
+        }
+        let bottom = document.isFlipped ? document.frame.height - clip.bounds.height : 0
+        clip.scroll(to: NSPoint(x: 0, y: bottom))
+        scroll.reflectScrolledClipView(clip)
+        panel.settle(0.3)
+        XCTAssertFalse(atTop(), "the list did not scroll")
+
+        withAnimation(NotchAnimation.close) { panel.state.surface = .collapsed }
+        panel.settle(CollapsiblePanelContent<EmptyView>.closingDuration + 0.3)
+
+        withAnimation(NotchAnimation.open) { panel.state.surface = .sessionList }
+        panel.host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(atTop(), "the list opened on the offset it was left at")
+    }
+
+    func testTheListIsDrawnWhileItOpens() throws {
+        // The content is revealed by height alone: if nothing draws it until
+        // the height finishes, the opening shows a black panel and the cards
+        // appear only at the end (what the screen recording showed at 0.5x).
+        let panel = try RealPanel(sessions: 8, notchHeight: 32)
+        defer { panel.close() }
+        panel.state.surface = .sessionList
+        panel.settle()
+        withAnimation(NotchAnimation.close) { panel.state.surface = .collapsed }
+        panel.settle(CollapsiblePanelContent<EmptyView>.closingDuration + 0.3)
+
+        withAnimation(NotchAnimation.open) { panel.state.surface = .sessionList }
+        panel.settle(0.25)
+        let mid = try Self.brightPixels(of: panel)
+        panel.settle(1.2)
+        let done = try Self.brightPixels(of: panel)
+        XCTAssertGreaterThan(mid, done / 3, "the opening drew no list: mid=\(mid) done=\(done)")
+    }
+
+    func testOpeningShowsPureBlackBeforeFadingInList() throws {
+        // The first ~95 ms of opening keeps the area below the top bar solid
+        // panel colour while the list unparks and the shell begins widening,
+        // then fades the cards in before the spring finishes.
+        let notchHeight: CGFloat = 32
+        let panel = try RealPanel(sessions: 8, notchHeight: notchHeight)
+        defer { panel.close() }
+        panel.state.surface = .sessionList
+        panel.settle()
+        withAnimation(NotchAnimation.close) { panel.state.surface = .collapsed }
+        panel.settle(CollapsiblePanelContent<EmptyView>.closingDuration + 0.3)
+
+        withAnimation(NotchAnimation.open) { panel.state.surface = .sessionList }
+        panel.settle(0.05)
+        let earlyBodyPixels = try Self.brightPixelsBelowTopBar(of: panel, topBarHeight: notchHeight)
+        XCTAssertEqual(earlyBodyPixels, 0, "list content leaked during the initial blackout")
+
+        panel.settle(0.25)
+        let midBodyPixels = try Self.brightPixelsBelowTopBar(of: panel, topBarHeight: notchHeight)
+        panel.settle(1.0)
+        let doneBodyPixels = try Self.brightPixelsBelowTopBar(of: panel, topBarHeight: notchHeight)
+        XCTAssertGreaterThan(midBodyPixels, doneBodyPixels / 3, "the list did not fade in after the blackout")
+    }
+
+    private static func brightPixelsBelowTopBar(of panel: RealPanel, topBarHeight: CGFloat) throws -> Int {
+        let rep = try XCTUnwrap(panel.host.bitmapImageRepForCachingDisplay(in: panel.host.bounds))
+        panel.host.cacheDisplay(in: panel.host.bounds, to: rep)
+        let image = try XCTUnwrap(rep.cgImage)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let startRow = min(image.height, Int((topBarHeight / panel.height) * CGFloat(image.height)) + 2)
+        var count = 0
+        for y in startRow..<image.height {
+            let row = pixels + y * image.width * 4
+            for x in 0..<image.width {
+                let p = row + x * 4
+                // Ignore the red test backdrop; count bright list text/chips.
+                if p[0] > 180, p[1] > 180, p[2] > 180 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    private static func brightPixels(of panel: RealPanel) throws -> Int {
+        let rep = try XCTUnwrap(panel.host.bitmapImageRepForCachingDisplay(in: panel.host.bounds))
+        panel.host.cacheDisplay(in: panel.host.bounds, to: rep)
+        let data = try XCTUnwrap(rep.bitmapData)
+        var count = 0
+        for y in 0..<rep.pixelsHigh {
+            let row = data + y * rep.bytesPerRow
+            for x in 0..<rep.pixelsWide {
+                let p = row + x * 4
+                if p[0] > 200, p[1] > 200, p[2] > 200 { count += 1 }
+            }
+        }
+        return count
+    }
+
     func testMinuteScheduleTurnsOverOnItsAnchorsMinuteAndStopsWhilePaused() {
         let anchor = Date(timeIntervalSinceReferenceDate: 1_000)
         let start = anchor.addingTimeInterval(125)
@@ -269,9 +380,9 @@ final class RetainedPanelLifecycleTests: XCTestCase {
         struct Clock: View {
             let anchor: Date
             let seen: Seen
-            @Environment(\.panelContentVisibility) private var visibility
+            @Environment(\.panelContentVisible) private var contentVisible
             var body: some View {
-                TimelineView(PanelMinuteSchedule(anchor: anchor, paused: visibility?.isVisible == false)) { context in
+                TimelineView(PanelMinuteSchedule(anchor: anchor, paused: !contentVisible)) { context in
                     let _ = seen.dates.append(context.date)
                     Text("clock")
                 }

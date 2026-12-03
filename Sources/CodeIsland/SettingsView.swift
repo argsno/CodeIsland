@@ -1402,6 +1402,7 @@ private struct AppearancePage: View {
     @AppStorage(SettingsKey.notchHeightMode) private var notchHeightModeRaw = SettingsDefaults.notchHeightMode
     @AppStorage(SettingsKey.customNotchHeight) private var customNotchHeight = SettingsDefaults.customNotchHeight
     @AppStorage(SettingsKey.notchAnimationSpeed) private var notchAnimationSpeed = SettingsDefaults.notchAnimationSpeed
+    @AppStorage(SettingsKey.panelAnimations) private var panelAnimations = SettingsDefaults.panelAnimations
 
     private var notchHeightMode: Binding<NotchHeightMode> {
         Binding(
@@ -1443,6 +1444,14 @@ private struct AppearancePage: View {
             }
 
             Section(l10n["panel"]) {
+                Toggle(isOn: $panelAnimations) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l10n["panel_animations"])
+                        Text(l10n["panel_animations_desc"])
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(l10n["notch_animation_speed"])
@@ -1462,6 +1471,7 @@ private struct AppearancePage: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                .disabled(!panelAnimations)
                 Picker(selection: $maxVisibleSessions) {
                     Text("3").tag(3)
                     Text("5").tag(5)

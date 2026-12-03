@@ -15,6 +15,17 @@ enum NotchAnimation {
     static let micro = Animation.easeOut(duration: 0.12)
     /// Hover 预备段：全量展开的延迟计时期间，先给一个轻量的"我看到你了"反馈
     static let hoverPrehover = Animation.easeOut(duration: NotchHoverInteraction.prehoverAnimationDuration)
+
+    /// The expand/collapse animation to pass to `withAnimation`/`.animation`,
+    /// or nil when the user turned panel animations off
+    /// (`SettingsKey.panelAnimations`).
+    @MainActor static var panelOpen: Animation? { panelMotionAllowed ? open : nil }
+    @MainActor static var panelClose: Animation? { panelMotionAllowed ? close : nil }
+    @MainActor static var panelPrehover: Animation? { panelMotionAllowed ? hoverPrehover : nil }
+
+    @MainActor static var panelMotionAllowed: Bool {
+        SettingsManager.shared.panelAnimations
+    }
 }
 
 // MARK: - Blur + Fade transition
@@ -58,7 +69,7 @@ struct MorphText: View {
     var lineLimit: Int? = 1
     /// True only for sources in `SessionSnapshot.rapidStreamingSources`.
     var streamsRapidly: Bool = false
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
 
     @State private var displayed: String
     @State private var blur: CGFloat = 0
@@ -68,9 +79,15 @@ struct MorphText: View {
     /// negative and pin the label into no-morph mode. Same posture as
     /// MascotAnimationGate's wake-drift handling (#225).
     @State private var lastChangeAt: TimeInterval = -.greatestFiniteMagnitude
+    /// When retained content was last revealed; text frozen while hidden all
+    /// arrives in that frame.
+    @State private var revealedAt: TimeInterval = -.greatestFiniteMagnitude
 
     /// Updates arriving within this window are treated as a stream, not a morph.
     private static let streamWindow: TimeInterval = 0.22
+    /// A reopen swaps the frozen words for the live ones in one frame; morphing
+    /// that swap is the blur seen at the start of every hover opening.
+    private static let revealQuietWindow: TimeInterval = 0.15
 
     init(
         text: String,
@@ -99,6 +116,12 @@ struct MorphText: View {
                 generation += 1
                 displayImmediately(text)
             }
+            .onChange(of: contentVisible) { _, visible in
+                guard visible else { return }
+                revealedAt = ProcessInfo.processInfo.systemUptime
+                generation += 1
+                displayImmediately(text)
+            }
             .onChange(of: text) { _, newText in
                 guard newText != displayed else { return }
                 let now = ProcessInfo.processInfo.systemUptime
@@ -108,7 +131,14 @@ struct MorphText: View {
                 generation += 1
                 let gen = generation
 
-                if visibility?.isVisible == false {
+                if !contentVisible {
+                    displayImmediately(newText)
+                    return
+                }
+
+                // The list keeps its view graph across openings: words frozen
+                // while hidden arrive in the frame it reopens.
+                if now - revealedAt < Self.revealQuietWindow {
                     displayImmediately(newText)
                     return
                 }

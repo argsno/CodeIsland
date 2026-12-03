@@ -1,30 +1,29 @@
-import Observation
 import SwiftUI
 
-@MainActor
-@Observable
-final class PanelContentVisibility {
-    var isVisible: Bool
-    init(isVisible: Bool) { self.isVisible = isVisible }
-}
-
-private struct PanelContentVisibilityKey: EnvironmentKey {
-    static let defaultValue: PanelContentVisibility? = nil
+/// Whether retained panel content is on screen.
+///
+/// A plain environment value rather than an observable written from
+/// `onChange`: that write lands after the body that made the change, so the
+/// session list spent one frame on its hidden snapshot before swapping to the
+/// live one — a flicker at the start of every hover opening. The environment
+/// travels with the same update that starts the reveal animation.
+private struct PanelContentVisibleKey: EnvironmentKey {
+    static let defaultValue = true
 }
 
 extension EnvironmentValues {
-    var panelContentVisibility: PanelContentVisibility? {
-        get { self[PanelContentVisibilityKey.self] }
-        set { self[PanelContentVisibilityKey.self] = newValue }
+    var panelContentVisible: Bool {
+        get { self[PanelContentVisibleKey.self] }
+        set { self[PanelContentVisibleKey.self] = newValue }
     }
 }
 
 private struct PanelContentHiddenAction: ViewModifier {
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
     let action: () -> Void
 
     func body(content: Content) -> some View {
-        content.onChange(of: visibility?.isVisible ?? true) { _, visible in
+        content.onChange(of: contentVisible) { _, visible in
             if !visible { action() }
         }
     }
@@ -84,38 +83,132 @@ extension View {
 struct CollapsiblePanelContent<Content: View>: View {
     let expanded: Bool
     let width: CGFloat
+    /// Cover drawn over the opening panel during the initial blackout so the
+    /// shell opens in solid panel colour before the cards fade in.
+    var coverColor: Color = .black
     @ViewBuilder let content: Content
-    @State private var visibility = PanelContentVisibility(isVisible: false)
     /// Closed, and done closing: the content is out of the window.
     @State private var settledClosed = true
     @State private var settleTask: Task<Void, Never>?
+    /// The content moves back into its slot one turn after the reveal starts.
+    /// Moved in the same frame, SwiftUI animated the subview's placed y from
+    /// `-100_000` to `0` on the opening spring instead of placing it in slot.
+    @State private var unparked = false
+    @State private var unparkWorkItem: DispatchWorkItem?
+    /// False while the opening blackout holds the panel in solid `coverColor`,
+    /// then flips to true to fade the cover out. Held false while settled closed
+    /// (when height is 0) so the cover is already opaque on frame 0 of opening.
+    @State private var contentRevealed = false
+    @State private var revealTask: Task<Void, Never>?
 
     var body: some View {
-        RevealLayout(revealed: expanded ? 1 : 0, parked: !expanded && settledClosed) {
+        RevealLayout(revealed: expanded ? 1 : 0, parked: expanded ? !unparked : settledClosed) {
             VStack(spacing: 0) { content }
                 .frame(width: width)
         }
-        .opacity(expanded ? 1 : 0)
+        // Solid panel-coloured cover sits above the hosted NSScrollView so
+        // unparking and initial narrow frames stay cleanly black before the
+        // list fades in.
+        .overlay {
+            coverColor
+                .opacity(contentRevealed ? 0 : 1)
+                .allowsHitTesting(false)
+        }
         .clipped()
         .allowsHitTesting(expanded)
         .accessibilityHidden(!expanded)
-        .environment(\.panelContentVisibility, visibility)
+        .environment(\.panelContentVisible, expanded)
         .onChange(of: expanded, initial: true) { _, visible in
-            visibility.isVisible = visible
             settleTask?.cancel()
             settleTask = nil
+            revealTask?.cancel()
+            revealTask = nil
+            unparkWorkItem?.cancel()
+            unparkWorkItem = nil
             if visible {
+                let wasParked = settledClosed
                 settledClosed = false
+                let animateReveal = wasParked && NotchAnimation.panelMotionAllowed
+                if !wasParked {
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        unparked = true
+                        contentRevealed = true
+                    }
+                    return
+                }
+                unparked = false
+                if !animateReveal {
+                    let item = DispatchWorkItem {
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            unparked = true
+                            contentRevealed = true
+                        }
+                    }
+                    unparkWorkItem = item
+                    DispatchQueue.main.async(execute: item)
+                    return
+                }
+                if contentRevealed {
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { contentRevealed = false }
+                }
+                let item = DispatchWorkItem {
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { unparked = true }
+                }
+                unparkWorkItem = item
+                DispatchQueue.main.async(execute: item)
+                let blackout = Self.openingBlackoutDuration
+                let fadeIn = Self.openingFadeInDuration
+                revealTask = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(blackout))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: fadeIn)) {
+                        contentRevealed = true
+                    }
+                }
             } else if !settledClosed {
+                unparked = false
+                let delay = NotchAnimation.panelMotionAllowed ? Self.closingDuration : 0
                 // The closing animation still shows the content shrinking away.
                 settleTask = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(Self.closingDuration))
+                    if delay > 0 {
+                        try? await Task.sleep(for: .seconds(delay))
+                    }
                     guard !Task.isCancelled else { return }
-                    settledClosed = true
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        settledClosed = true
+                        contentRevealed = false
+                    }
                 }
             }
         }
-        .onDisappear { settleTask?.cancel() }
+        .onDisappear {
+            settleTask?.cancel()
+            revealTask?.cancel()
+            unparkWorkItem?.cancel()
+        }
+    }
+
+    /// Brief pure-panel blackout (~95 ms at 1x) before the session list fades
+    /// in, hiding unpark / narrow-clip opening frames.
+    static var openingBlackoutDuration: TimeInterval {
+        let scale = NotchAnimationMetrics.openResponse / NotchAnimationMetrics.baseOpenResponse
+        return min(max(0.095 * scale, 0.045), 0.12)
+    }
+
+    /// Smooth fade-in of the session list once the opening blackout ends.
+    static var openingFadeInDuration: TimeInterval {
+        let scale = NotchAnimationMetrics.openResponse / NotchAnimationMetrics.baseOpenResponse
+        return min(max(0.12 * scale, 0.06), 0.18)
     }
 
     /// How long the panel's close spring takes to settle, at the user's

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### English
+- **pi and Oh My Pi sessions on an SSH host get cards.** The remote install now also writes the extension this Mac uses to `~/.pi/agent/extensions/` and `~/.omp/agent/extensions/` on a host that has the agent, so its sessions appear next to the Claude, Codex and OpenCode ones. Before, only those agents were installed remotely, and a host where pi does the work showed nothing at all. Approvals that block — `rm -rf` and the other dangerous commands, `ask_user_question` — go through the host's helper script, because this Mac's bridge binary is arm64-only and built for a newer macOS than some hosts; the helper gained a `--relay` mode for exactly that. Everything else (prompts, tool steps, turn ends, subagent folding) is the same as locally. Reconnect the host, or press Reinstall, to get it.
+
+### 中文
+- **SSH 主机上的 pi 和 Oh My Pi 会话也能上岛了。** 远程安装现在会把本机用的同一个扩展写进主机的 `~/.pi/agent/extensions/` 和 `~/.omp/agent/extensions/`（该主机装了对应 agent 时），它们的会话和 Claude、Codex、OpenCode 的并排显示。此前远程只安装那几个 agent，主要跑 pi 的主机上一张卡都不会有。需要你决定的审批（`rm -rf` 这类危险命令、`ask_user_question`）走主机上的助手脚本，因为本机的 bridge 二进制只有 arm64，且要求的 macOS 版本比部分主机新；该脚本为此新增了 `--relay` 模式。其余行为（提问、工具步骤、回合结束、子 agent 合并）与本地一致。重新连接主机或点「重新安装」后生效。
+
 ## [v1.0.42] - 2026-12-03
 
 ### English

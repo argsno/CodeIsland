@@ -35,6 +35,9 @@ enum SettingsKey {
     static let permissionOnlyMode = "permissionOnlyMode"  // the island opens by itself only for a decision
     static let collapseOnMouseLeave = "collapseOnMouseLeave"
     static let notchAnimationSpeed = "notchAnimationSpeed"
+    /// Panel open/close animations. Off opens and collapses the island at
+    /// once; macOS's Reduce Motion does the same.
+    static let panelAnimations = "panelAnimations"
     static let autoCollapseAfterSessionJump = "autoCollapseAfterSessionJump"
     static let autoExpandOnPermission = "autoExpandOnPermission"
     static let autoExpandOnCompletion = "autoExpandOnCompletion"
@@ -191,6 +194,7 @@ struct SettingsDefaults {
     static let permissionOnlyMode = false
     static let collapseOnMouseLeave = true
     static let notchAnimationSpeed = NotchAnimationSpeed.normal
+    static let panelAnimations = true
     static let autoCollapseAfterSessionJump = false
     static let autoExpandOnPermission = true
     static let autoExpandOnCompletion = true
@@ -306,6 +310,7 @@ class SettingsManager {
             SettingsKey.permissionOnlyMode: SettingsDefaults.permissionOnlyMode,
             SettingsKey.collapseOnMouseLeave: SettingsDefaults.collapseOnMouseLeave,
             SettingsKey.notchAnimationSpeed: SettingsDefaults.notchAnimationSpeed,
+            SettingsKey.panelAnimations: SettingsDefaults.panelAnimations,
             SettingsKey.autoCollapseAfterSessionJump: SettingsDefaults.autoCollapseAfterSessionJump,
             SettingsKey.autoExpandOnPermission: SettingsDefaults.autoExpandOnPermission,
             SettingsKey.autoExpandOnCompletion: SettingsDefaults.autoExpandOnCompletion,
@@ -443,6 +448,11 @@ class SettingsManager {
     var notchAnimationSpeed: Double {
         get { NotchAnimationSpeed.clamped(defaults.double(forKey: SettingsKey.notchAnimationSpeed)) }
         set { defaults.set(NotchAnimationSpeed.clamped(newValue), forKey: SettingsKey.notchAnimationSpeed) }
+    }
+
+    var panelAnimations: Bool {
+        get { defaults.bool(forKey: SettingsKey.panelAnimations) }
+        set { defaults.set(newValue, forKey: SettingsKey.panelAnimations) }
     }
 
     var hapticOnHover: Bool {
