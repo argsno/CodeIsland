@@ -30,6 +30,7 @@ final class RemoteInstallerSSHTests: XCTestCase {
         case "$last" in
           *codeisland-remote-hook.py*) step=upload-hook ;;
           *codeisland-opencode-remote.js*) step=upload-plugin ;;
+          *codeisland-agent-extension*) step=upload-agent ;;
           *"base64 -d | python3"*) step=configure ;;
           *) step=check ;;
         esac
@@ -65,8 +66,8 @@ final class RemoteInstallerSSHTests: XCTestCase {
     func testAHealthyHostInstallsEveryStepInOrder() async throws {
         let result = await RemoteInstaller.installAll(host: host, remoteSocketPath: "/tmp/codeisland-501/island.sock", ssh: try fakeSSH())
         XCTAssertTrue(result.ok, result.message)
-        XCTAssertEqual(result.message, "Claude Code hooks installed")
-        XCTAssertEqual(steps, ["check", "upload-hook", "upload-plugin", "configure"])
+        XCTAssertEqual(result.message, "Claude Code hooks installed\nPi extension installed\nOh My Pi extension installed")
+        XCTAssertEqual(steps, ["check", "upload-hook", "upload-plugin", "upload-agent", "upload-agent", "configure"])
         await waitUntilNoRemoteCommandIsInFlight()
     }
 
@@ -154,7 +155,7 @@ final class RemoteInstallerSSHTests: XCTestCase {
         let installed = await RemoteInstaller.installAll(host: host, remoteSocketPath: "/tmp/codeisland-501/island.sock", ssh: ssh)
         XCTAssertTrue(installed.ok, installed.message)
         let agents = try String(contentsOfFile: seen, encoding: .utf8).split(whereSeparator: \.isNewline).map(String.init)
-        XCTAssertEqual(agents, Array(repeating: agent, count: 5), "check, socket check, two uploads, install")
+        XCTAssertEqual(agents, Array(repeating: agent, count: 7), "check, socket check, four uploads, install")
     }
 
     /// A socket check that was stopped never vouches for the socket, and is

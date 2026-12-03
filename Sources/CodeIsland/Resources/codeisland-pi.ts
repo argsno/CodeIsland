@@ -1,5 +1,5 @@
 // CodeIsland pi extension
-// version: v10
+// version: v11
 
 /**
  * @fileoverview CodeIsland Integration Extension.
@@ -92,8 +92,23 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** Unix socket path CodeIsland listens on (user-scoped). */
 const userId = getuid?.() ?? 0;
+
+/**
+ * What a remote install bakes in; empty on this Mac. The socket the island
+ * forwards to on that host, the uid it belongs to — its agents may run as
+ * another user and reach that user's socket through a shared folder — and,
+ * `BAKED_RELAY_SOCKET`, that this install answers blocking requests through
+ * the host's python relay, the bridge binary below being arm64-only and
+ * newer than some hosts.
+ */
+const BAKED_SOCKET_PATH = "";
+const BAKED_SOCKET_OWNER_UID: number | undefined = undefined;
+const BAKED_RELAY_SOCKET = "";
+
 const SOCKET_PATH =
-  process.env.CODEISLAND_SOCKET_PATH || `/tmp/codeisland-${userId}.sock`;
+  BAKED_SOCKET_PATH ||
+  process.env.CODEISLAND_SOCKET_PATH ||
+  `/tmp/codeisland-${userId}.sock`;
 
 /**
  * Whether the socket at `path` is one this user owns. The default path is a
@@ -126,6 +141,27 @@ export function socketIsOwnedByUser(
  * extension's tests, which point HOME at a stand-in, ran the installed bridge.
  */
 const BRIDGE_PATH = `${process.env.HOME || homedir()}/.codeisland/codeisland-bridge`;
+
+/**
+ * The blocking client for this install: the bridge binary, or — where a
+ * remote install baked one — the python relay in that host's `~/.codeisland`,
+ * which runs the same checks and the same `shutdown(SHUT_WR)` the bridge does.
+ * Its arguments are the ones named here, never an agent's input.
+ */
+function blockingCommand(): string[] {
+  if (!BAKED_RELAY_SOCKET) return [BRIDGE_PATH];
+  const command = [
+    "python3",
+    `${process.env.HOME || homedir()}/.codeisland/codeisland-remote-hook.py`,
+    "--relay",
+    "--socket",
+    BAKED_RELAY_SOCKET,
+  ];
+  if (BAKED_SOCKET_OWNER_UID !== undefined) {
+    command.push("--socket-owner", String(BAKED_SOCKET_OWNER_UID));
+  }
+  return command;
+}
 
 /** Environment variable keys forwarded to CodeIsland for terminal detection. */
 const ENV_KEYS = [
@@ -259,7 +295,7 @@ function detectTty(): string | null {
  */
 function sendToSocket(payload: object): Promise<boolean> {
   return new Promise((resolve) => {
-    if (!socketIsOwnedByUser(SOCKET_PATH)) {
+    if (!socketIsOwnedByUser(SOCKET_PATH, lstatSync, BAKED_SOCKET_OWNER_UID)) {
       resolve(false);
       return;
     }
@@ -319,15 +355,19 @@ function sendAndWaitResponseCancellable(
     resolveResponse(value);
   };
 
-  if (!existsSync(BRIDGE_PATH) || !socketIsOwnedByUser(SOCKET_PATH)) {
+  if (
+    (!BAKED_RELAY_SOCKET && !existsSync(BRIDGE_PATH)) ||
+    !socketIsOwnedByUser(SOCKET_PATH, lstatSync, BAKED_SOCKET_OWNER_UID)
+  ) {
     settle(null);
     return { promise, cancel: () => {} };
   }
 
+  const blocking = blockingCommand();
   try {
     child = execFile(
-      BRIDGE_PATH,
-      [],
+      blocking[0],
+      blocking.slice(1),
       { timeout: timeoutMs, maxBuffer: 1_048_576 },
       (error, stdout) => {
         if (error) {

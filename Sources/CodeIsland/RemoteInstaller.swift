@@ -65,7 +65,7 @@ struct RemoteSSH: Sendable {
 }
 
 enum RemoteInstaller {
-    private static let remoteHookVersion = "0.4.5"
+    private static let remoteHookVersion = "0.5.0"
     private static let remoteOpencodePluginVersion = "v9"
     private static let log = Logger(subsystem: "com.codeisland", category: "RemoteInstaller")
 
@@ -93,12 +93,18 @@ enum RemoteInstaller {
             return RemoteInstallResult(ok: false, message: "OpenCode plugin upload failed: \(uploadOpencode.stderrSummary)")
         }
 
+        let uploadAgents = await uploadRemoteAgentExtensions(host: host, remoteSocketPath: remoteSocketPath, ssh: ssh)
+        guard uploadAgents.ok else {
+            return RemoteInstallResult(ok: false, message: uploadAgents.messages.joined(separator: "\n"))
+        }
+
         let configure = await configureRemoteHooks(host: host, remoteSocketPath: remoteSocketPath, ssh: ssh)
         guard configure.ok else {
             return RemoteInstallResult(ok: false, message: "Install failed: \(configure.stderrSummary)")
         }
 
-        let summary = configure.stdoutSummary.isEmpty ? "Claude/Qoder/Codex/CodeBuddy/Traecli/OpenCode remote hooks installed" : configure.stdoutSummary
+        let hooks = configure.stdoutSummary.isEmpty ? "Claude/Qoder/Codex/CodeBuddy/Traecli/OpenCode remote hooks installed" : configure.stdoutSummary
+        let summary = ([hooks] + uploadAgents.messages).joined(separator: "\n")
         return RemoteInstallResult(ok: true, message: summary)
     }
 
@@ -455,6 +461,118 @@ os.chmod(target, 0o644)
 print(target)
 """
         return await runSSH(host: host, command: "python3 - <<'PY'\n\(py)\nPY", timeout: ssh.limits.upload, step: "OpenCode plugin upload", ssh: ssh)
+    }
+
+    /// A bundled agent extension (`codeisland-pi`, `codeisland-omp`) as it ships.
+    static func remoteAgentExtensionSource(resource: String) -> String? {
+        if let url = Bundle.appModule.url(forResource: resource, withExtension: "ts", subdirectory: "Resources"),
+           let src = try? String(contentsOf: url) {
+            return src
+        }
+        if let url = Bundle.appModule.url(forResource: resource, withExtension: "ts"),
+           let src = try? String(contentsOf: url) {
+            return src
+        }
+        return nil
+    }
+
+    /// A bundled extension as a host runs it: the socket this host's events
+    /// arrive through, the uid that socket belongs to when the host's agents
+    /// run as other users, and the relay that answers blocking requests there
+    /// — the bridge binary is arm64-only and built for this Mac's macOS, which
+    /// the host may be neither. nil when the bundled source no longer carries
+    /// the lines patched here: a half-patched extension is worse than none.
+    static func remoteAgentExtensionForInstall(
+        source: String,
+        host: RemoteHost,
+        remoteSocketPath: String? = nil
+    ) -> String? {
+        let socketPath = remoteSocketPath ?? host.remoteSocketPath
+        let owner = socketOwnerUID(for: host, remoteSocketPath: socketPath)
+        let patches: [(find: String, replace: String)] = [
+            (
+                #"const BAKED_SOCKET_PATH = "";"#,
+                #"const BAKED_SOCKET_PATH = \#(jsonStringLiteral(socketPath));"#
+            ),
+            (
+                #"const BAKED_SOCKET_OWNER_UID: number | undefined = undefined;"#,
+                isUID(owner)
+                    ? #"const BAKED_SOCKET_OWNER_UID: number | undefined = \#(owner);"#
+                    : #"const BAKED_SOCKET_OWNER_UID: number | undefined = undefined;"#
+            ),
+            (
+                #"const BAKED_RELAY_SOCKET = "";"#,
+                #"const BAKED_RELAY_SOCKET = \#(jsonStringLiteral(socketPath));"#
+            ),
+        ]
+        var patched = source
+        for patch in patches {
+            guard patched.contains(patch.find) else { return nil }
+            patched = patched.replacingOccurrences(of: patch.find, with: patch.replace)
+        }
+        return patched
+    }
+
+    /// The extensions pi and omp auto-discover in a folder of their own, on a
+    /// host that has the agent: the same files this Mac installs, pointed at
+    /// the socket the island forwards to. An agent that is not there gets no
+    /// folder made for it.
+    private static func uploadRemoteAgentExtensions(
+        host: RemoteHost,
+        remoteSocketPath: String,
+        ssh: RemoteSSH
+    ) async -> (ok: Bool, messages: [String]) {
+        let agents: [(name: String, resource: String, agentDirectory: String, extensionPath: String)] = [
+            ("Pi", "codeisland-pi", ".pi", ".pi/agent/extensions/codeisland.ts"),
+            ("Oh My Pi", "codeisland-omp", ".omp", ".omp/agent/extensions/codeisland.ts"),
+        ]
+        var messages: [String] = []
+        for agent in agents {
+            guard let bundled = remoteAgentExtensionSource(resource: agent.resource) else {
+                return (false, ["Missing \(agent.name) extension resource"])
+            }
+            guard let patched = remoteAgentExtensionForInstall(source: bundled, host: host, remoteSocketPath: remoteSocketPath) else {
+                return (false, ["\(agent.name) extension source not recognized"])
+            }
+            let result = await uploadRemoteAgentExtension(
+                source: patched,
+                agentDirectory: agent.agentDirectory,
+                extensionPath: agent.extensionPath,
+                host: host,
+                ssh: ssh
+            )
+            guard result.ok else {
+                return (false, ["\(agent.name) extension upload failed: \(result.stderrSummary)"])
+            }
+            let skipped = result.stdoutSummary == "skipped"
+            messages.append(skipped ? "\(agent.name) extension skipped (agent not installed)" : "\(agent.name) extension installed")
+        }
+        return (true, messages)
+    }
+
+    private static func uploadRemoteAgentExtension(
+        source: String,
+        agentDirectory: String,
+        extensionPath: String,
+        host: RemoteHost,
+        ssh: RemoteSSH
+    ) async -> RemoteCommandResult {
+        let encoded = Data(source.utf8).base64EncodedString()
+        let py = """
+# codeisland-agent-extension
+import base64, os, pathlib
+
+home = pathlib.Path.home()
+if not (home / \(pythonStringLiteral(agentDirectory))).is_dir():
+    print("skipped")
+    raise SystemExit(0)
+target = home / \(pythonStringLiteral(extensionPath))
+target.parent.mkdir(parents=True, exist_ok=True)
+target.write_bytes(base64.b64decode('''\(encoded)'''))
+os.chmod(str(target), 0o644)
+print("installed")
+"""
+        return await runSSH(host: host, command: "python3 - <<'PY'\n\(py)\nPY", timeout: ssh.limits.upload, step: "agent extension upload", ssh: ssh)
     }
 
     private static func configureRemoteHooks(host: RemoteHost, remoteSocketPath: String, ssh: RemoteSSH) async -> RemoteCommandResult {
