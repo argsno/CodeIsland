@@ -1573,6 +1573,17 @@ struct TerminalActivator {
         return true
     }
 
+    /// Raises Rex and selects the block the Herdr client runs in. `rex focus`
+    /// picks the session and window itself, so a Herdr pane in a window the
+    /// app is not currently showing still comes forward.
+    private static func activateRexBlock(blockId: String, serverAddress: String?, binDir: String?) {
+        activateByBundleId(RexController.bundleId)
+        let identity = RexRoutingIdentity(blockId: blockId, serverAddress: serverAddress, binDir: binDir)
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = RexController.focus(identity)
+        }
+    }
+
     /// Raises the window that holds the Herdr client, and its tab when the
     /// terminal can select one by tty.
     ///
@@ -1582,6 +1593,17 @@ struct TerminalActivator {
     /// take and Herdr's env does not carry, so the app is as far as a click
     /// reaches there.
     private static func activateHerdrHost(_ target: HerdrController.HostTarget, cwd: String?) {
+        // A client started from Rex names its block, and Rex on its own may
+        // still be showing another one: selecting the block is what puts the
+        // Herdr pane back in sight.
+        if let blockId = target.rexBlockId {
+            activateRexBlock(
+                blockId: blockId,
+                serverAddress: target.rexServer,
+                binDir: target.rexBinDir
+            )
+            return
+        }
         // Raised first: selecting a tab runs AppleScript, which does nothing at
         // all until the user has allowed CodeIsland to control that terminal, and
         // a click that only changed Herdr's own focus would then look dead.

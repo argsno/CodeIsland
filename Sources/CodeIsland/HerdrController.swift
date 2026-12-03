@@ -76,15 +76,18 @@ enum HerdrController {
 
     // MARK: - The window that shows the pane
 
-    /// One process as the client walk needs it. `arguments` and `tty` are
-    /// filled for Herdr's own processes only; the rest of the table is there
-    /// to walk parents.
+    /// One process as the client walk needs it. `arguments`, `tty` and
+    /// `environment` are filled for Herdr's own processes only; the rest of the
+    /// table is there to walk parents.
     struct ProcessFacts: Equatable {
         let pid: pid_t
         let parentPid: pid_t?
         let executablePath: String?
         var arguments: [String] = []
         var tty: String? = nil
+        /// The hosting app's own ids from the client's env — currently Rex's,
+        /// which name the block that shows the pane.
+        var environment: [String: String] = [:]
     }
 
     /// This Mac as the host resolution sees it, so the resolver can be tested
@@ -98,10 +101,15 @@ enum HerdrController {
 
     /// The terminal app whose window shows the pane, plus the Herdr client's
     /// tty when the process table named it — what a tab-level switch matches
-    /// on.
+    /// on. A client started from Rex also names its block there: the app on
+    /// its own may still be showing another block, so the block is what has to
+    /// be selected for the pane to come into sight.
     struct HostTarget: Equatable {
         let bundleId: String
         let clientTty: String?
+        var rexBlockId: String? = nil
+        var rexServer: String? = nil
+        var rexBinDir: String? = nil
     }
 
     /// The window a click should raise: the terminal app running the Herdr
@@ -168,7 +176,8 @@ enum HerdrController {
         executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
         parentPids: () -> [pid_t: pid_t] = ProcessTable.parentPids,
         arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) },
-        tty: (pid_t) -> String? = { ProcessRunner.ttyForPid($0) }
+        tty: (pid_t) -> String? = { ProcessRunner.ttyForPid($0) },
+        environment: (pid_t, Set<String>) -> [String: String]? = { ProcessTable.environment(for: $0, keys: $1) }
     ) -> [ProcessFacts] {
         // One bulk read: reading a parent per pid leaves nothing to walk
         // through below the shell when the kernel refuses that pid.
@@ -181,10 +190,15 @@ enum HerdrController {
                 parentPid: parents[pid],
                 executablePath: path,
                 arguments: isHerdr ? (arguments(pid) ?? []) : [],
-                tty: isHerdr ? tty(pid) : nil
+                tty: isHerdr ? tty(pid) : nil,
+                environment: isHerdr ? (environment(pid, hostEnvironmentKeys) ?? [:]) : [:]
             )
         }
     }
+
+    /// Ids a hosting app exports to its own panes. The client's copy is the
+    /// one that shows the pane; Herdr's panes only inherit the server's.
+    private static let hostEnvironmentKeys: Set<String> = ["REX_BLOCK", "REX_SERVER", "REX_BIN_DIR"]
 
     /// Herdr's subcommands: a process that runs one is a server or a one-shot
     /// call (`agent focus`), never an attached client.
@@ -205,7 +219,13 @@ enum HerdrController {
         var candidatePids: [pid_t] = []
         for client in clients {
             guard let host = hostApp(for: client, processes: byPid, appBundleByPid: facts.appBundleByPid) else { continue }
-            candidates.append(HostTarget(bundleId: host.bundleId, clientTty: client.tty))
+            candidates.append(HostTarget(
+                bundleId: host.bundleId,
+                clientTty: client.tty,
+                rexBlockId: host.rexBlockId,
+                rexServer: host.rexServer,
+                rexBinDir: host.rexBinDir
+            ))
             candidatePids.append(host.appPid ?? 0)
         }
         guard !candidates.isEmpty else { return nil }
@@ -231,11 +251,19 @@ enum HerdrController {
         return HostTarget(bundleId: only, clientTty: nil)
     }
 
+    private struct HostApp {
+        let bundleId: String
+        let appPid: pid_t?
+        var rexBlockId: String? = nil
+        var rexServer: String? = nil
+        var rexBinDir: String? = nil
+    }
+
     private static func hostApp(
         for client: ProcessFacts,
         processes: [pid_t: ProcessFacts],
         appBundleByPid: [pid_t: String]
-    ) -> (bundleId: String, appPid: pid_t?)? {
+    ) -> HostApp? {
         var current: pid_t? = client.pid
         var seen = Set<pid_t>()
         // The client sits under its shell, a login process and any wrapper
@@ -245,12 +273,23 @@ enum HerdrController {
         for _ in 0..<8 {
             guard let pid = current, pid > 1, !seen.contains(pid), let process = processes[pid] else { return nil }
             seen.insert(pid)
-            if let bundleId = appBundleByPid[pid] { return (bundleId, pid) }
+            if let bundleId = appBundleByPid[pid] {
+                return HostApp(bundleId: bundleId, appPid: pid)
+            }
             if let path = process.executablePath, isRexServerPath(path) {
                 // Rex's PTY host is a helper app inside Rex's support folder,
-                // not Rex itself, so it is never one of the running apps.
+                // not Rex itself, so it is never one of the running apps. Its
+                // block comes from the client's own env: that is the pane Rex
+                // has to select, not whichever block it is already showing.
                 let appPid = appBundleByPid.first { $0.value == RexController.bundleId }?.key
-                return (RexController.bundleId, appPid)
+                let blockId = trimmed(client.environment["REX_BLOCK"])
+                return HostApp(
+                    bundleId: RexController.bundleId,
+                    appPid: appPid,
+                    rexBlockId: blockId?.hasPrefix("block:") == true ? blockId : nil,
+                    rexServer: trimmed(client.environment["REX_SERVER"]),
+                    rexBinDir: trimmed(client.environment["REX_BIN_DIR"])
+                )
             }
             current = process.parentPid
         }

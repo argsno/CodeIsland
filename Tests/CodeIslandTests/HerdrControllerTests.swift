@@ -239,14 +239,16 @@ final class HerdrControllerTests: XCTestCase {
         _ pid: pid_t,
         under parent: pid_t,
         tty: String? = "/dev/ttys008",
-        args: [String] = ["/opt/homebrew/bin/herdr"]
+        args: [String] = ["/opt/homebrew/bin/herdr"],
+        environment: [String: String] = [:]
     ) -> HerdrController.ProcessFacts {
         HerdrController.ProcessFacts(
             pid: pid,
             parentPid: parent,
             executablePath: "/opt/homebrew/bin/herdr",
             arguments: args,
-            tty: tty
+            tty: tty,
+            environment: environment
         )
     }
 
@@ -296,6 +298,44 @@ final class HerdrControllerTests: XCTestCase {
             HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals),
             HerdrController.HostTarget(bundleId: "com.superlogical.rex", clientTty: "/dev/ttys008")
         )
+    }
+
+    /// A client started from Rex carries the block it runs in, and raising Rex
+    /// on its own leaves whichever block the app already shows — which is how
+    /// a Herdr pane in another Rex window stayed out of sight.
+    func testHostTargetNamesTheRexBlockTheClientRunsIn() {
+        let rexServer = NSHomeDirectory()
+            + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+        let processes: [HerdrController.ProcessFacts] = [
+            client(500, under: 501, environment: [
+                "REX_BLOCK": "block:01a239df-14fb-7c8a-834e-566e6ce8cc06",
+                "REX_SERVER": "unix:///Users/me/Library/Application%20Support/rex/server.sock",
+                "REX_BIN_DIR": "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/2251",
+            ]),
+            process(501, parent: 502, path: "/bin/zsh"),
+            process(502, parent: 1, path: rexServer),
+        ]
+        let facts = HerdrController.HostFacts(processes: processes, appBundleByPid: [900: "com.superlogical.rex"])
+
+        let target = HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals)
+        XCTAssertEqual(target?.bundleId, "com.superlogical.rex")
+        XCTAssertEqual(target?.rexBlockId, "block:01a239df-14fb-7c8a-834e-566e6ce8cc06")
+        XCTAssertEqual(target?.rexServer, "unix:///Users/me/Library/Application%20Support/rex/server.sock")
+        XCTAssertEqual(target?.rexBinDir, "/Users/me/Library/Application Support/com.superlogical.rex/RexServer/Versions/2251")
+    }
+
+    func testOnlyABlockIdIsTakenAsTheRexBlock() {
+        let rexServer = NSHomeDirectory()
+            + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+        let processes: [HerdrController.ProcessFacts] = [
+            client(500, under: 501, environment: ["REX_BLOCK": "not-a-block"]),
+            process(501, parent: 1, path: rexServer),
+        ]
+        let facts = HerdrController.HostFacts(processes: processes, appBundleByPid: [900: "com.superlogical.rex"])
+
+        let target = HerdrController.hostTarget(for: herdrSession(), facts: facts, terminals: terminals)
+        XCTAssertEqual(target?.bundleId, "com.superlogical.rex")
+        XCTAssertNil(target?.rexBlockId)
     }
 
     /// A client started through a wrapper (a script's `sh`) sits under more
