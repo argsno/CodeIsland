@@ -303,26 +303,42 @@ final class RetainedPanelLifecycleTests: XCTestCase {
 
     func testOpeningShowsPureBlackBeforeFadingInList() throws {
         // The first ~95 ms of opening keeps the area below the top bar solid
-        // panel colour while the list unparks and the shell begins widening,
-        // then fades the cards in before the spring finishes.
+        // panel colour (with the hosted NSScrollView alpha at 0) while the list
+        // unparks and the shell begins widening, then fades the cards in before
+        // the spring finishes. Reopening once a close is visually done (before
+        // the long spring settling tail ends) must get the same blackout.
         let notchHeight: CGFloat = 32
         let panel = try RealPanel(sessions: 8, notchHeight: notchHeight)
         defer { panel.close() }
         panel.state.surface = .sessionList
         panel.settle()
+        let scroll = try XCTUnwrap(panel.scrollView())
         withAnimation(NotchAnimation.close) { panel.state.surface = .collapsed }
         panel.settle(CollapsiblePanelContent<EmptyView>.closingDuration + 0.3)
 
         withAnimation(NotchAnimation.open) { panel.state.surface = .sessionList }
         panel.settle(0.05)
+        XCTAssertEqual(scroll.alphaValue, 0, accuracy: 0.001, "scroll view stayed visible during the initial blackout")
         let earlyBodyPixels = try Self.brightPixelsBelowTopBar(of: panel, topBarHeight: notchHeight)
         XCTAssertEqual(earlyBodyPixels, 0, "list content leaked during the initial blackout")
 
         panel.settle(0.25)
+        XCTAssertEqual(scroll.alphaValue, 1, accuracy: 0.001, "scroll view did not reappear after the blackout")
         let midBodyPixels = try Self.brightPixelsBelowTopBar(of: panel, topBarHeight: notchHeight)
         panel.settle(1.0)
         let doneBodyPixels = try Self.brightPixelsBelowTopBar(of: panel, topBarHeight: notchHeight)
         XCTAssertGreaterThan(midBodyPixels, doneBodyPixels / 3, "the list did not fade in after the blackout")
+
+        // Close long enough to be visually shut, but before closingDuration parks it.
+        withAnimation(NotchAnimation.close) { panel.state.surface = .collapsed }
+        panel.settle(0.4)
+        withAnimation(NotchAnimation.open) { panel.state.surface = .sessionList }
+        panel.settle(0.05)
+        XCTAssertEqual(scroll.alphaValue, 0, accuracy: 0.001, "reopening after a recent close skipped the blackout")
+        let reopenEarlyPixels = try Self.brightPixelsBelowTopBar(of: panel, topBarHeight: notchHeight)
+        XCTAssertEqual(reopenEarlyPixels, 0, "reopening after a recent close leaked list content")
+        panel.settle(0.3)
+        XCTAssertEqual(scroll.alphaValue, 1, accuracy: 0.001)
     }
 
     private static func brightPixelsBelowTopBar(of panel: RealPanel, topBarHeight: CGFloat) throws -> Int {

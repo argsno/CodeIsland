@@ -4202,6 +4202,7 @@ private struct ThinScrollView<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: Content
     @Environment(\.panelContentVisible) private var contentVisible
+    @Environment(\.panelContentBlackout) private var contentBlackout
     /// Counts the list's openings. A list built afresh on each opening
     /// started at the top, where the cards that need you sort; one kept
     /// across openings has to go back there.
@@ -4209,7 +4210,13 @@ private struct ThinScrollView<Content: View>: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            content.background(OverlayScrollerStyle(visible: contentVisible, openings: openings))
+            content.background(
+                OverlayScrollerStyle(
+                    visible: contentVisible,
+                    hiddenInBlackout: contentBlackout,
+                    openings: openings
+                )
+            )
         }
         .frame(maxHeight: maxHeight)
         .onChange(of: contentVisible) { _, visible in
@@ -4226,6 +4233,10 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
     /// the same update; leaving that to the `openings` change below showed
     /// the old offset for a frame before jumping.
     var visible = true
+    /// True during the opening blackout: suppresses the hosted NSScrollView at
+    /// the AppKit layer so unparking cannot flash unclipped rows if SwiftUI's
+    /// MaskLayer lags by a frame.
+    var hiddenInBlackout = false
     /// A change scrolls the list back to its top.
     var openings = 0
 
@@ -4244,6 +4255,7 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
         private weak var configuredScrollView: NSScrollView?
         private var styleObservation: NSKeyValueObservation?
         private var applyingStyle = false
+        var hiddenInBlackout = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -4268,8 +4280,18 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
                 }
             }
             applyStyle(to: scroll)
+            applyBlackout(to: scroll)
             scroll.verticalScroller?.controlSize = .mini
             scroll.scrollerKnobStyle = .light
+        }
+
+        private func applyBlackout(to scroll: NSScrollView) {
+            let target: CGFloat = hiddenInBlackout ? 0 : 1
+            guard scroll.alphaValue != target else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            scroll.alphaValue = target
+            CATransaction.commit()
         }
 
         private func applyStyle(to scroll: NSScrollView) {
@@ -4289,9 +4311,14 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
         }
     }
 
-    func makeNSView(context: Context) -> Probe { Probe() }
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.hiddenInBlackout = hiddenInBlackout
+        return probe
+    }
 
     func updateNSView(_ view: Probe, context: Context) {
+        view.hiddenInBlackout = hiddenInBlackout
         view.configure()
         let revealed = visible && !context.coordinator.visible
         context.coordinator.visible = visible

@@ -11,10 +11,21 @@ private struct PanelContentVisibleKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+/// True while an opening panel is in its initial blackout and neither SwiftUI
+/// rows nor hosted AppKit views (`NSScrollView`) should paint any pixels yet.
+private struct PanelContentBlackoutKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     var panelContentVisible: Bool {
         get { self[PanelContentVisibleKey.self] }
         set { self[PanelContentVisibleKey.self] = newValue }
+    }
+
+    var panelContentBlackout: Bool {
+        get { self[PanelContentBlackoutKey.self] }
+        set { self[PanelContentBlackoutKey.self] = newValue }
     }
 }
 
@@ -90,11 +101,19 @@ struct CollapsiblePanelContent<Content: View>: View {
     /// Closed, and done closing: the content is out of the window.
     @State private var settledClosed = true
     @State private var settleTask: Task<Void, Never>?
+    /// Monotonic timestamp when `expanded` last became false, so a reopen once
+    /// the close is visually done (before the long spring settling tail ends)
+    /// still gets the opening blackout.
+    @State private var closedAt: TimeInterval = -.greatestFiniteMagnitude
     /// The content moves back into its slot one turn after the reveal starts.
     /// Moved in the same frame, SwiftUI animated the subview's placed y from
     /// `-100_000` to `0` on the opening spring instead of placing it in slot.
     @State private var unparked = false
     @State private var unparkWorkItem: DispatchWorkItem?
+    /// False while the content (including the hosted NSScrollView's alphaValue)
+    /// is suppressed during the initial blackout so an unpark or MaskLayer
+    /// desync cannot leak unclipped rows below the still-short cover overlay.
+    @State private var contentReady = false
     /// False while the opening blackout holds the panel in solid `coverColor`,
     /// then flips to true to fade the cover out. Held false while settled closed
     /// (when height is 0) so the cover is already opaque on frame 0 of opening.
@@ -105,6 +124,7 @@ struct CollapsiblePanelContent<Content: View>: View {
         RevealLayout(revealed: expanded ? 1 : 0, parked: expanded ? !unparked : settledClosed) {
             VStack(spacing: 0) { content }
                 .frame(width: width)
+                .opacity(contentReady ? 1 : 0)
         }
         // Solid panel-coloured cover sits above the hosted NSScrollView so
         // unparking and initial narrow frames stay cleanly black before the
@@ -118,6 +138,7 @@ struct CollapsiblePanelContent<Content: View>: View {
         .allowsHitTesting(expanded)
         .accessibilityHidden(!expanded)
         .environment(\.panelContentVisible, expanded)
+        .environment(\.panelContentBlackout, !contentReady)
         .onChange(of: expanded, initial: true) { _, visible in
             settleTask?.cancel()
             settleTask = nil
@@ -127,53 +148,89 @@ struct CollapsiblePanelContent<Content: View>: View {
             unparkWorkItem = nil
             if visible {
                 let wasParked = settledClosed
+                let elapsedSinceClose = ProcessInfo.processInfo.systemUptime - closedAt
+                // Only skip the blackout when catching a panel mid-close
+                // (< 150 ms after collapse started); once visually shut, even
+                // before the ~1 s spring settle finishes, treat it as a fresh open.
+                let catchingMidClose = !wasParked && elapsedSinceClose < Self.midCloseCatchWindow
                 settledClosed = false
-                let animateReveal = wasParked && NotchAnimation.panelMotionAllowed
-                if !wasParked {
+                let animateReveal = NotchAnimation.panelMotionAllowed
+                if catchingMidClose {
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
                         unparked = true
+                        contentReady = true
                         contentRevealed = true
                     }
                     return
                 }
-                unparked = false
                 if !animateReveal {
-                    let item = DispatchWorkItem {
+                    if wasParked {
+                        unparked = false
+                        let item = DispatchWorkItem {
+                            var transaction = Transaction(animation: nil)
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                unparked = true
+                                contentReady = true
+                                contentRevealed = true
+                            }
+                        }
+                        unparkWorkItem = item
+                        DispatchQueue.main.async(execute: item)
+                    } else {
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
                         withTransaction(transaction) {
                             unparked = true
+                            contentReady = true
                             contentRevealed = true
                         }
                     }
-                    unparkWorkItem = item
-                    DispatchQueue.main.async(execute: item)
                     return
                 }
-                if contentRevealed {
+                if contentReady || contentRevealed || !wasParked {
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
-                    withTransaction(transaction) { contentRevealed = false }
+                    withTransaction(transaction) {
+                        contentReady = false
+                        contentRevealed = false
+                        if !wasParked { unparked = true }
+                    }
                 }
-                let item = DispatchWorkItem {
-                    var transaction = Transaction(animation: nil)
-                    transaction.disablesAnimations = true
-                    withTransaction(transaction) { unparked = true }
+                if wasParked {
+                    unparked = false
+                    let item = DispatchWorkItem {
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { unparked = true }
+                    }
+                    unparkWorkItem = item
+                    DispatchQueue.main.async(execute: item)
                 }
-                unparkWorkItem = item
-                DispatchQueue.main.async(execute: item)
                 let blackout = Self.openingBlackoutDuration
+                let armDelay = max(0.025, blackout - 0.02)
+                let fadeDelay = max(0, blackout - armDelay)
                 let fadeIn = Self.openingFadeInDuration
                 revealTask = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(blackout))
+                    try? await Task.sleep(for: .seconds(armDelay))
                     guard !Task.isCancelled else { return }
+                    // Un-hide the content (and NSScrollView) while the opaque
+                    // cover is still on top, once MaskLayer has settled in slot.
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { contentReady = true }
+                    if fadeDelay > 0 {
+                        try? await Task.sleep(for: .seconds(fadeDelay))
+                        guard !Task.isCancelled else { return }
+                    }
                     withAnimation(.easeOut(duration: fadeIn)) {
                         contentRevealed = true
                     }
                 }
             } else if !settledClosed {
+                closedAt = ProcessInfo.processInfo.systemUptime
                 unparked = false
                 let delay = NotchAnimation.panelMotionAllowed ? Self.closingDuration : 0
                 // The closing animation still shows the content shrinking away.
@@ -186,6 +243,7 @@ struct CollapsiblePanelContent<Content: View>: View {
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
                         settledClosed = true
+                        contentReady = false
                         contentRevealed = false
                     }
                 }
@@ -197,6 +255,10 @@ struct CollapsiblePanelContent<Content: View>: View {
             unparkWorkItem?.cancel()
         }
     }
+
+    /// Reopening within this window after collapse started catches the still-open
+    /// cards instead of flashing black over them.
+    private static var midCloseCatchWindow: TimeInterval { 0.15 }
 
     /// Brief pure-panel blackout (~95 ms at 1x) before the session list fades
     /// in, hiding unpark / narrow-clip opening frames.
