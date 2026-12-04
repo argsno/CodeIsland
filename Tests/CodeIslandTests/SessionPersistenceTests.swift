@@ -326,6 +326,52 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertEqual(decoded.herdrBinaryPath, "/opt/homebrew/bin/herdr")
     }
 
+    func testPersistedSessionRoundTripPreservesTheHerdrAppPane() throws {
+        let startTime = ISO8601DateFormatter().date(from: "2026-04-09T10:00:00Z")!
+        let session = PersistedSession(
+            sessionId: "session-hc",
+            cwd: "/tmp/demo",
+            source: "pi",
+            model: nil,
+            sessionTitle: nil,
+            sessionTitleSource: nil,
+            providerSessionId: nil,
+            lastUserPrompt: nil,
+            lastAssistantMessage: nil,
+            termApp: "ghostty",
+            itermSessionId: nil,
+            ttyPath: "/dev/ttys001",
+            kittyWindowId: nil,
+            tmuxPane: nil,
+            tmuxClientTty: nil,
+            tmuxEnv: nil,
+            termBundleId: nil,
+            cmuxSurfaceId: nil,
+            cmuxWorkspaceId: nil,
+            zellijPaneId: nil,
+            zellijSessionName: nil,
+            weztermPaneId: nil,
+            herdrPaneId: nil,
+            herdrSocketPath: nil,
+            herdrBinaryPath: nil,
+            hcTerminalId: "t2",
+            hcTerminalSocket: "/Users/me/.local/state/herdr-core/default/default.sock",
+            cliPid: nil,
+            cliStartTime: nil,
+            startTime: startTime,
+            lastActivity: startTime,
+            transcriptPath: nil,
+            closedSubagentIds: nil
+        )
+
+        let data = try JSONEncoder().encode(session)
+        let decoded = try JSONDecoder().decode(PersistedSession.self, from: data)
+
+        XCTAssertEqual(decoded.hcTerminalId, "t2")
+        XCTAssertEqual(decoded.hcTerminalSocket,
+                       "/Users/me/.local/state/herdr-core/default/default.sock")
+    }
+
     /// A file written by a newer version, read back after a downgrade: one
     /// entry this build cannot decode must not take every session with it.
     func testDecodeDropsOnlyTheEntryThatCannotBeRead() {

@@ -184,6 +184,8 @@ struct DiagnosticsExporter {
             let hasHerdrRouting = s.herdrPaneId?.isEmpty == false && s.herdrSocketPath?.isEmpty == false
             dict["hasHerdrRouting"] = hasHerdrRouting
             if let pane = s.herdrPaneId, !pane.isEmpty { dict["herdrPaneId"] = pane }
+            dict["hasHerdrAppRouting"] = s.hasHerdrAppRoute
+            if let terminal = s.hcTerminalId, !terminal.isEmpty { dict["hcTerminalId"] = terminal }
             dict["subagentCount"] = s.subagents.count
             dict["toolHistoryCount"] = s.toolHistory.count
             return dict

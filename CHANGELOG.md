@@ -5,10 +5,12 @@
 ### English
 - **pi and Oh My Pi sessions on an SSH host get cards.** The remote install now also writes the extension this Mac uses to `~/.pi/agent/extensions/` and `~/.omp/agent/extensions/` on a host that has the agent, so its sessions appear next to the Claude, Codex and OpenCode ones. Before, only those agents were installed remotely, and a host where pi does the work showed nothing at all. Approvals that block — `rm -rf` and the other dangerous commands, `ask_user_question` — go through the host's helper script, because this Mac's bridge binary is arm64-only and built for a newer macOS than some hosts; the helper gained a `--relay` mode for exactly that. Everything else (prompts, tool steps, turn ends, subagent folding) is the same as locally. Reconnect the host, or press Reinstall, to get it.
 - **Opening and closing the island can be turned off.** Settings → Appearance → Panel → "Animate Opening and Closing" opens and collapses the island at once when it is off, with no spring to wait through. On by default.
+- **Sessions in Herdr's desktop app jump back to their own pane.** Herdr's app runs each pane in herdr-core and gives it libghostty's `TERM_PROGRAM=ghostty` with no bundle id of its own, so its cards read "Ghostty" and a click raised Ghostty instead of the window showing the session. A card in a Herdr pane now names Herdr, a click raises the app and shows the space, tab and pane the session runs in — after a restart too — and Smart Suppress treats the session as in view only while that pane is on screen. A Herdr CLI pane inside the app keeps its own chip. The extension is updated on the next launch; a session already running picks it up when it restarts.
 
 ### 中文
 - **SSH 主机上的 pi 和 Oh My Pi 会话也能上岛了。** 远程安装现在会把本机用的同一个扩展写进主机的 `~/.pi/agent/extensions/` 和 `~/.omp/agent/extensions/`（该主机装了对应 agent 时），它们的会话和 Claude、Codex、OpenCode 的并排显示。此前远程只安装那几个 agent，主要跑 pi 的主机上一张卡都不会有。需要你决定的审批（`rm -rf` 这类危险命令、`ask_user_question`）走主机上的助手脚本，因为本机的 bridge 二进制只有 arm64，且要求的 macOS 版本比部分主机新；该脚本为此新增了 `--relay` 模式。其余行为（提问、工具步骤、回合结束、子 agent 合并）与本地一致。重新连接主机或点「重新安装」后生效。
 - **可以让灵动岛瞬间展开和收起。** 设置 → 外观 → 面板 →「展开与收起动画」关闭后，灵动岛直接展开、直接收起，不再播完弹簧动画。默认开启。
+- **Herdr 桌面 App 里的会话能跳回自己的面板了。** Herdr 的 App 把每个面板跑在 herdr-core 里，面板环境只有 libghostty 的 `TERM_PROGRAM=ghostty`、没有自己的 bundle id，所以它的卡片一直显示「Ghostty」，点击唤起的是 Ghostty 而不是显示这个会话的窗口。现在 Herdr 面板的卡片会标 Herdr，点击会唤起 App 并切到会话所在的空间、标签和面板（重启后同样有效），智能抑制也只在这个面板确实在屏幕上时才认为会话可见。App 里再套 Herdr CLI 面板时，CLI 仍保留自己的小标。扩展在下次启动时更新；已经在跑的会话要重启后才会带上。
 
 ## [v1.0.43] - 2026-12-03
 

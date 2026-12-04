@@ -464,6 +464,18 @@ final class HerdrControllerTests: XCTestCase {
         XCTAssertNil(HerdrController.hostTarget(for: session, facts: facts, terminals: terminals))
     }
 
+    /// A Herdr CLI pane inside a Herdr app pane reports libghostty's
+    /// `TERM_PROGRAM=ghostty`; with no client attached that must not be read
+    /// as a Ghostty window — the app showing the pane is what to raise.
+    func testHostTargetDoesNotReadLibghosttyAsTheGhosttyApp() {
+        var session = herdrSession()
+        session.termApp = "ghostty"
+        session.hcTerminalId = "t2"
+        session.hcTerminalSocket = "/tmp/herdr-core.sock"
+
+        XCTAssertNil(HerdrController.hostTarget(for: session, facts: HerdrController.HostFacts(), terminals: terminals))
+    }
+
     func testHerdrTerminalIsThePanesOwnName() {
         var session = SessionSnapshot()
         XCTAssertFalse(HerdrController.isHerdrTerminal(session))

@@ -139,6 +139,10 @@ enum HerdrController {
         if let bundleId = trimmed(session.termBundleId), !bundleId.isEmpty {
             return HostTarget(bundleId: bundleId, clientTty: nil)
         }
+        // A pane of Herdr's app reports libghostty's `TERM_PROGRAM=ghostty`,
+        // which names the terminal library, not the app showing the pane: the
+        // app itself is the window (TerminalActivator.activateHerdrApp).
+        if session.hasHerdrAppRoute { return nil }
         guard let app = trimmed(session.termApp)?.lowercased(), !app.isEmpty else { return nil }
         guard let match = terminals.first(where: { terminal in
             let name = terminal.name.lowercased()

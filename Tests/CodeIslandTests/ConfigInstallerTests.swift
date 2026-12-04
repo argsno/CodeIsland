@@ -1608,7 +1608,7 @@ hooks:
 
         let contents = try String(contentsOf: piExtensionPath)
         XCTAssertTrue(contents.contains("CodeIsland pi extension"))
-        XCTAssertTrue(contents.contains("// version: v11"))
+        XCTAssertTrue(contents.contains("// version: v12"))
         XCTAssertTrue(contents.contains("\"REX_BLOCK\""))
         XCTAssertTrue(contents.contains("\"REX_SERVER\""))
         XCTAssertTrue(contents.contains("\"REX_BIN_DIR\""))
@@ -1823,7 +1823,7 @@ hooks:
             )
 
             let rewritten = try String(contentsOf: ompExtensionPath)
-            XCTAssertTrue(rewritten.contains("// version: v14"))
+            XCTAssertTrue(rewritten.contains("// version: v15"))
             XCTAssertTrue(
                 ConfigInstaller.isOmpExtensionInstalled(
                     ompExtensionPath: ompExtensionPath.path,
@@ -1851,7 +1851,7 @@ hooks:
 
         let contents = try String(contentsOf: ompExtensionPath)
         XCTAssertTrue(contents.contains("CodeIsland pi extension"))
-        XCTAssertTrue(contents.contains("// version: v14"))
+        XCTAssertTrue(contents.contains("// version: v15"))
         XCTAssertTrue(contents.contains("\"REX_BLOCK\""))
         XCTAssertTrue(contents.contains("@oh-my-pi/pi-coding-agent"))
         XCTAssertFalse(contents.contains("@earendil-works/pi-coding-agent"))

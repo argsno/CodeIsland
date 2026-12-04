@@ -61,6 +61,9 @@ struct TerminalActivator {
         "dev.warp.Warp-Stable",
         "com.apple.Terminal",
         "com.cmuxterm.app",
+        // Herdr's app shows herdr-core's terminals, so Zellij can run inside one
+        // of its panes too.
+        HerdrAppController.bundleId,
     ]
 
     /// Fallback: source-based app jump for CLIs with NO terminal mode.
@@ -389,7 +392,9 @@ struct TerminalActivator {
             activateZellij(
                 paneId: zellijPane,
                 sessionName: session.zellijSessionName,
-                preferredParentBundleId: session.termBundleId
+                preferredParentBundleId: session.hasHerdrAppRoute
+                    ? HerdrAppController.bundleId : session.termBundleId,
+                herdrAppTerminalId: session.hasHerdrAppRoute ? session.hcTerminalId : nil
             )
             return
         }
@@ -429,6 +434,17 @@ struct TerminalActivator {
             effectiveTty = session.tmuxClientTty  // nil when detached — intentional
         } else {
             effectiveTty = session.ttyPath
+        }
+
+        // --- Herdr's app: focus the pane, then raise the window ---
+        // The app is the terminal: its panes run under herdr-core, and the env
+        // names that core's terminal, not any window. It sits after tmux/zellij
+        // (they select the inner pane) and before every branch that reads
+        // TERM_PROGRAM — that one is libghostty's `ghostty` here, so Ghostty
+        // would be raised instead of the app showing the pane.
+        if session.hasHerdrAppRoute, let terminal = session.hcTerminalId {
+            activateHerdrApp(terminalId: terminal)
+            return
         }
 
         // --- Rex: focus the pane through its own CLI, not by window title ---
@@ -1444,7 +1460,8 @@ struct TerminalActivator {
     private static func activateZellij(
         paneId: String,
         sessionName: String?,
-        preferredParentBundleId: String?
+        preferredParentBundleId: String?,
+        herdrAppTerminalId: String? = nil
     ) {
         // Fire-and-forget: subprocess + parent activation can take a couple hundred ms,
         // we don't want to block the click handler thread.
@@ -1503,6 +1520,12 @@ struct TerminalActivator {
             }
             goArgs += ["action", "go-to-tab", "\(tabPosition + 1)"]
             _ = runProcess(zellijBin, args: goArgs)
+
+            // The Zellij pane sits in a Herdr pane, which the tab switch above
+            // does not bring into sight on its own.
+            if let herdrAppTerminalId {
+                _ = HerdrAppController.focus(terminalId: herdrAppTerminalId)
+            }
         }
     }
 
@@ -1646,6 +1669,10 @@ struct TerminalActivator {
                 DispatchQueue.main.async {
                     activateHerdrHost(target, cwd: session.cwd)
                 }
+            } else if session.hasHerdrAppRoute, let terminal = session.hcTerminalId {
+                // The Herdr CLI runs inside a Herdr app pane: the pane is the
+                // window, and nothing else in the env names it.
+                activateHerdrApp(terminalId: terminal)
             } else if !focused, !HerdrController.isHerdrTerminal(session) {
                 // Nothing on this Mac names the window, but the card does name
                 // a terminal app: let the ordinary jump raise it. A card whose
@@ -1657,6 +1684,24 @@ struct TerminalActivator {
             }
         }
         return true
+    }
+
+    /// Raises Herdr's app and shows the pane that holds the session. The app is
+    /// the terminal here, so there is no tab to select by tty: `pane.focus`
+    /// takes the terminal address the pane's env carries.
+    private static func activateHerdrApp(terminalId: String) {
+        DispatchQueue.main.async {
+            raiseAppWithoutQuickTerminal(bundleId: HerdrAppController.bundleId)
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            // A click right after the app was opened — or after its window was
+            // closed, which leaves the terminals running in herdr-core —
+            // reaches the app's socket only once the window is up.
+            for attempt in 0..<3 {
+                if HerdrAppController.focus(terminalId: terminalId) { return }
+                if attempt < 2 { Thread.sleep(forTimeInterval: 0.3) }
+            }
+        }
     }
 
     /// Raises Rex and selects the block the Herdr client runs in. `rex focus`

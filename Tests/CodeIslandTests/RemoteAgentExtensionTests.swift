@@ -45,7 +45,7 @@ final class RemoteAgentExtensionTests: XCTestCase {
 
         XCTAssertTrue(installed.contains(#"const BAKED_SOCKET_PATH = "/tmp/codeisland-501/island.sock";"#))
         XCTAssertTrue(installed.contains(#"const BAKED_RELAY_SOCKET = "/tmp/codeisland-501/island.sock";"#))
-        XCTAssertTrue(installed.contains("// version: v14"))
+        XCTAssertTrue(installed.contains("// version: v15"))
     }
 
     func testAHostWhoseAgentsRunAsOtherUsersGetsTheSocketsOwner() throws {

@@ -1810,7 +1810,7 @@ final class AppState {
     ) -> Bool {
         guard UserDefaults.standard.bool(forKey: SettingsKey.smartSuppress) else { return false }
         guard let session = sessions[sessionId],
-              (session.termApp != nil || session.termBundleId != nil) else { return false }
+              (session.termApp != nil || session.termBundleId != nil || session.hasHerdrAppRoute) else { return false }
         return isTerminalFrontmost(session)
     }
 
@@ -3885,6 +3885,8 @@ final class AppState {
             snapshot.herdrPaneId = p.herdrPaneId
             snapshot.herdrSocketPath = p.herdrSocketPath
             snapshot.herdrBinaryPath = p.herdrBinaryPath
+            snapshot.hcTerminalId = p.hcTerminalId
+            snapshot.hcTerminalSocket = p.hcTerminalSocket
             snapshot.claudeDesktopSessionId = p.claudeDesktopSessionId
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
             snapshot.cliInAppTerminal = p.cliInAppTerminal ?? false
@@ -5138,6 +5140,8 @@ final class AppState {
                 child.herdrPaneId = child.herdrPaneId ?? parent.session.herdrPaneId
                 child.herdrSocketPath = child.herdrSocketPath ?? parent.session.herdrSocketPath
                 child.herdrBinaryPath = child.herdrBinaryPath ?? parent.session.herdrBinaryPath
+                child.hcTerminalId = child.hcTerminalId ?? parent.session.hcTerminalId
+                child.hcTerminalSocket = child.hcTerminalSocket ?? parent.session.hcTerminalSocket
                 child.claudeDesktopSessionId = child.claudeDesktopSessionId ?? parent.session.claudeDesktopSessionId
                 child.remoteHostId = child.remoteHostId ?? parent.session.remoteHostId
                 child.remoteHostName = child.remoteHostName ?? parent.session.remoteHostName
