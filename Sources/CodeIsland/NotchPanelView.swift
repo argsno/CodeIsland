@@ -159,7 +159,7 @@ struct NotchPanelView: View {
     /// Measured width of the collapsed right wing (0 until first laid out).
     @State private var rightWingWidth: CGFloat = 0
 
-    private var isActive: Bool { !appState.sessions.isEmpty }
+    private var isActive: Bool { appState.hasSessions }
     /// First launch / no-session state should still render a visible marker so the app
     /// doesn't disappear completely behind the physical notch.
     private var showIdleIndicator: Bool {
@@ -174,8 +174,10 @@ struct NotchPanelView: View {
     }
     /// Prehover acknowledgement is only rendered on the collapsed active bar —
     /// once the surface expands (from hover or any other path) it disappears.
+    /// With panel motion off it would be a bare width/scale jump, so it waits
+    /// for the expansion instead.
     private var shouldShowPrehover: Bool {
-        showBar && !shouldShowExpanded && hoverPhase == .prehover
+        showBar && !shouldShowExpanded && hoverPhase == .prehover && NotchAnimation.panelMotionAllowed
     }
 
     private var collapsedRecapTooltip: String {
@@ -282,8 +284,8 @@ struct NotchPanelView: View {
                 performer.perform(.alignment, performanceTime: .default)
             }
         }
-        hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .expandDelayElapsed)
-        withAnimation(NotchAnimation.open) {
+        withAnimation(NotchAnimation.panelOpen) {
+            hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .expandDelayElapsed)
             appState.surface = .sessionList
             appState.cancelCompletionQueue()
             if appState.activeSessionId == nil {
@@ -295,7 +297,11 @@ struct NotchPanelView: View {
     /// Keep the list's view graph and text measurements across hover cycles.
     /// Only its revealed height animates; its internal clocks pause collapsed.
     private var retainedSessionList: some View {
-        CollapsiblePanelContent(expanded: appState.surface == .sessionList, width: expandedPanelWidth) {
+        CollapsiblePanelContent(
+            expanded: appState.surface == .sessionList,
+            width: expandedPanelWidth,
+            coverColor: IslandTheme(storedValue: islandTheme).palette.panel
+        ) {
             Line()
                 .stroke(Palette.ink(0.15), style: StrokeStyle(lineWidth: 0.5, dash: [4, 3]))
                 .frame(height: 0.5)
@@ -316,6 +322,7 @@ struct NotchPanelView: View {
                 SessionListView(
                     appState: appState,
                     onlySessionId: nil,
+                    visible: appState.surface == .sessionList,
                     reservedHeight: pending == nil ? 0 : removalBannerHeight,
                     heightAbove: notchHeight + 0.5
                 )
@@ -479,7 +486,15 @@ struct NotchPanelView: View {
             }
             .recordsCompletionCardChrome(in: cardSpace)
             .frame(width: panelWidth)
-            .clipped()
+            .clipShape(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: shouldShowExpanded ? 24 : 12,
+                    bottomTrailingRadius: shouldShowExpanded ? 24 : 12,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+            )
             // Colours are read from the theme as views draw; a theme change
             // rebuilds the tree so every one of them reads the new palette.
             .id(islandTheme)
@@ -548,7 +563,7 @@ struct NotchPanelView: View {
                         hoverTimer = nil
                         appState.deferCollapseOnMouseLeave = false
                         appState.cancelCompletionQueue()
-                        withAnimation(NotchAnimation.close) {
+                        withAnimation(NotchAnimation.panelClose) {
                             appState.surface = .collapsed
                         }
                     }
@@ -579,7 +594,7 @@ struct NotchPanelView: View {
                     } else {
                         // Immediate lightweight acknowledgement; a quick pass-through
                         // only ever plays this first stage and reverses.
-                        withAnimation(NotchAnimation.hoverPrehover) {
+                        withAnimation(NotchAnimation.panelPrehover) {
                             hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .mouseEntered)
                         }
                         // Delay full expansion to avoid accidental triggers
@@ -589,7 +604,7 @@ struct NotchPanelView: View {
                     }
                 } else {
                     // Reverse the prehover acknowledgement right away…
-                    withAnimation(NotchAnimation.hoverPrehover) {
+                    withAnimation(NotchAnimation.panelPrehover) {
                         hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .mouseExited)
                     }
                     // …and collapse an expanded panel after a grace delay so an
@@ -599,7 +614,7 @@ struct NotchPanelView: View {
                         Task { @MainActor in
                             guard !isHovered else { return }
                             hoverPhase = NotchHoverInteraction.nextPhase(from: hoverPhase, event: .collapseDelayElapsed)
-                            withAnimation(NotchAnimation.close) {
+                            withAnimation(NotchAnimation.panelClose) {
                                 appState.surface = .collapsed
                             }
                         }
@@ -634,7 +649,7 @@ struct NotchPanelView: View {
         .environment(\.sessionGroupingTabsRoom, SessionGroupingTabsLayout.room(
             panelWidth: panelWidth, notchWidth: notchW, hasNotch: hasNotch
         ))
-        .animation(NotchAnimation.open, value: appState.surface)
+        .animation(NotchAnimation.panelOpen, value: appState.surface)
     }
 }
 
@@ -677,7 +692,16 @@ private struct CompactLeftWing: View {
         return appState.primarySource
     }
     private var displayStatus: AgentStatus { displaySession?.status ?? .idle }
-    private var liveTool: String? { displaySession?.currentTool }
+    /// The shown session's tool, read from that session's own row: open,
+    /// the header keeps following it (a tool that ends lingers on the bar
+    /// it closes to), without redrawing on every other session's update.
+    private var liveTool: String? {
+        let sid = appState.rotatingSessionId ?? appState.activeSessionId
+            ?? appState.sessionListEntries.keys.sorted().first
+        // A row comes and goes with its session.
+        _ = appState.totalSessionCount
+        return sid.flatMap { appState.sessionRow(for: $0)?.snapshot.currentTool }
+    }
     /// The Pixel critter's done / error poses (`MascotOutcome.collapsed`):
     /// error while the shown session sits idle after a failed turn, done
     /// while the completion glance shows and nothing is running or waiting.
@@ -697,7 +721,7 @@ private struct CompactLeftWing: View {
         HStack(spacing: 6) {
             if expanded {
                 AppLogoView(size: 36, showBackground: false)
-                if appState.sessions.count > 1 {
+                if appState.totalSessionCount > 1 {
                     SessionGroupingTabs(mode: $groupingMode)
                 }
             } else {
@@ -1209,6 +1233,7 @@ struct NotchIconButton: View {
 private struct ExpandedHeaderControls: View {
     var appState: AppState
     @Binding var soundEnabled: Bool
+    @AppStorage(SettingsKey.listOnlyClaudeDesktopSessions) private var desktopOnly = SettingsDefaults.listOnlyClaudeDesktopSessions
     @StateObject private var quit = QuitConfirmation()
     @ObservedObject private var l10n = L10n.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1218,7 +1243,7 @@ private struct ExpandedHeaderControls: View {
     /// question why. It leads the row, so coming and going moves nothing else.
     /// (The banner's cards are a subset of these, so it never outlives the button.)
     private var showsRemoveIdle: Bool {
-        appState.surface == .sessionList && !appState.idleSessionRemovalSelection.isEmpty
+        appState.surface == .sessionList && appState.removableIdleSessions.any(desktopOnly: desktopOnly)
     }
 
     var body: some View {
@@ -3000,6 +3025,19 @@ enum SessionListMetrics {
         CGFloat(maxVisibleSessions) * heightPerSession
     }
 
+    /// The cards' height as far as `needsScroll` can tell heights apart:
+    /// any height past the budget scrolls, whatever the room.
+    static func countedContentHeight(_ height: CGFloat, maxVisibleSessions: Int) -> CGFloat {
+        min(height, scrollHeight(maxVisibleSessions: maxVisibleSessions) + 1)
+    }
+
+    /// The height the list decides by: what it last redrew over (`counted`,
+    /// perhaps against a budget since changed), or the height last measured
+    /// counted against the budget now, whichever is taller.
+    static func decidingContentHeight(measured: CGFloat, counted: CGFloat, maxVisibleSessions: Int) -> CGFloat {
+        max(counted, countedContentHeight(measured, maxVisibleSessions: maxVisibleSessions))
+    }
+
     /// Scroll once there are more sessions than the setting shows — or fewer,
     /// but taller than the room budgeted for them: cards with a task list, an
     /// approval row or a recap run well past 90pt each, and four of them used
@@ -3035,6 +3073,14 @@ private struct SessionListView: View, Equatable {
     var appState: AppState
     /// When set, only show this session (auto-expand on completion)
     var onlySessionId: String? = nil
+    /// Whether the panel is showing this list.
+    ///
+    /// Passed in rather than read from the environment: `==` below decides
+    /// whether this body runs at all, and an environment change is skipped
+    /// there. Read from the environment, the list stayed on its hidden
+    /// snapshot for the frame the panel opened in, then swapped to the live
+    /// one — the stale-then-gone flash at the start of an opening.
+    var visible: Bool = true
     /// Height the panel shows above the list inside the window's budget (the
     /// remove-idle banner): the list scrolls that much sooner, so its footer
     /// and the panel's bottom stay in the window.
@@ -3052,14 +3098,22 @@ private struct SessionListView: View, Equatable {
     @AppStorage(SettingsKey.showProjectName) private var showProjectName = SettingsDefaults.showProjectName
     @AppStorage(SettingsKey.listOnlyClaudeDesktopSessions) private var desktopOnly = SettingsDefaults.listOnlyClaudeDesktopSessions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Natural height of the session cards, scrolling or not.
+    /// Natural height of the session cards, scrolling or not, as last
+    /// measured. Past the budget a card growing or shrinking changes nothing
+    /// the list decides, so that is kept out of its state.
+    @State private var measuredHeight = MeasuredHeight()
+    /// The measured height up to the budget it was measured against
+    /// (`countedContentHeight`): what redraws the list when it changes.
     @State private var contentHeight: CGFloat = 0
+
+    private final class MeasuredHeight {
+        var value: CGFloat = 0
+    }
     /// The footer's height, all its lines.
     @State private var footerHeight: CGFloat = 0
     /// The order on screen is held while the pointer is over the list.
     @State private var orderFreeze = SessionOrderFreeze()
     @State private var thawTask: Task<Void, Never>?
-    @Environment(\.panelContentVisibility) private var visibility
     /// The panel window's height, which stops at the bottom of the screen.
     @Environment(CompletionCardSpace.self) private var space: CompletionCardSpace?
     /// What the list showed when it was hidden. A list kept across openings
@@ -3070,16 +3124,18 @@ private struct SessionListView: View, Equatable {
     private struct HiddenSnapshot {
         let groups: [(header: String, source: String?, ids: [String])]
         let sessions: [String: SessionSnapshot]
+        let entries: [String: SessionListEntry]
         let markedForRemoval: Set<String>
     }
 
-    private var isHidden: Bool { visibility?.isVisible == false }
+    private var isHidden: Bool { !visible }
 
     /// The panel redraws on every session update; the list itself follows
     /// what it reads (nothing, while hidden), not the panel redrawing.
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.appState === rhs.appState && lhs.onlySessionId == rhs.onlySessionId
             && lhs.reservedHeight == rhs.reservedHeight && lhs.heightAbove == rhs.heightAbove
+            && lhs.visible == rhs.visible
     }
 
     private var liveMarkedForRemoval: Set<String> {
@@ -3116,7 +3172,8 @@ private struct SessionListView: View, Equatable {
     /// Needs-you first, then working, then the rest by recent activity —
     /// held in place while the pointer is over the list.
     private var orderedSessionIds: [String] {
-        orderFreeze.apply(appState.sessionListOrder(desktopOnly: desktopOnly))
+        let order = appState.liveSessionOrder
+        return orderFreeze.apply(desktopOnly ? order.desktopOnly : order.all)
     }
 
     private var groupedSessions: [(header: String, source: String?, ids: [String])] {
@@ -3125,7 +3182,7 @@ private struct SessionListView: View, Equatable {
             // watchers drop sessions without moving the surface). Falling
             // through would render every session as a completion card, and
             // their replies size against each other without settling (#357).
-            return appState.sessions[only] != nil ? [("", nil, [only])] : []
+            return appState.sessionListEntries[only] != nil ? [("", nil, [only])] : []
         }
 
         let sorted = orderedSessionIds
@@ -3135,20 +3192,21 @@ private struct SessionListView: View, Equatable {
             // What waits on you heads the list here too (SessionListGrouping);
             // while the order is held, so is each card's section.
             let freeze = orderFreeze
-            let sessions = appState.sessions
+            let entries = appState.sessionListEntries
             return SessionListGrouping.byStatus(sorted) { id in
-                freeze.status(of: id, live: sessions[id]?.status)
+                freeze.status(of: id, live: entries[id]?.status)
             }.map { group in
                 ("\(L10n.shared[group.labelKey]) (\(group.ids.count))", nil, group.ids)
             }
 
         case "cli":
             let cliOrder = SessionListGrouping.cliSections
+            let entries = appState.sessionListEntries
             var result: [(String, String?, [String])] = []
             var seen = Set<String>()
             for cli in cliOrder {
                 let ids = sorted.filter { id in
-                    guard let source = appState.sessions[id]?.source else { return false }
+                    guard let source = entries[id]?.source else { return false }
                     if source == cli.source { return true }
                     // Bundle promoted -cli variants with their IDE group (#248).
                     if cli.source == "cursor", source == "cursor-cli" { return true }
@@ -3176,9 +3234,8 @@ private struct SessionListView: View, Equatable {
         let snapshot = isHidden ? hiddenSnapshot : nil
         // Compute once per render — groupedSessions, totalCount, needsScroll
         let groups = snapshot?.groups ?? groupedSessions
-        // Observe the dictionary once. Each card can then compare its own
-        // snapshot when another session sends a tool or transcript update.
-        let sessions = snapshot?.sessions ?? appState.sessions
+        // Each card follows its own session (SessionCardSlot): the list
+        // itself redraws when the cards move, not when one of them updates.
         let totalSessionCount = groups.reduce(0) { $0 + $1.ids.count }
         let density = self.density
         // A second footer line comes out of the list's room, like the banner.
@@ -3187,7 +3244,11 @@ private struct SessionListView: View, Equatable {
         let needsScroll = SessionListMetrics.needsScroll(
             isCompletionCard: onlySessionId != nil,
             sessionCount: totalSessionCount,
-            contentHeight: contentHeight + reserved,
+            // Counted again against the budget now: one that has since grown
+            // can't make a list that runs past it stop scrolling.
+            contentHeight: SessionListMetrics.decidingContentHeight(
+                measured: measuredHeight.value, counted: contentHeight, maxVisibleSessions: maxVisibleSessions
+            ) + reserved,
             maxVisibleSessions: maxVisibleSessions,
             density: density,
             room: cardRoom + reserved
@@ -3197,9 +3258,12 @@ private struct SessionListView: View, Equatable {
         let compactColumns: (project: CGFloat, status: CGFloat) = density == .compact
             ? (
                 CompactSessionRowMetrics.projectColumnWidth(
-                    names: groups.flatMap(\.ids).compactMap {
-                        sessions[$0]?.headline(showProjectName: showProjectName).text
-                    },
+                    names: {
+                        let entries = snapshot?.entries ?? appState.sessionListEntries
+                        return groups.flatMap(\.ids).compactMap {
+                            entries[$0].map { showProjectName ? $0.projectHeadline : $0.titleHeadline }
+                        }
+                    }(),
                     fontSize: fontSize,
                     cap: CompactSessionRowMetrics.projectColumnCap(fontSize: fontSize)
                 ),
@@ -3228,22 +3292,21 @@ private struct SessionListView: View, Equatable {
                 }
 
                 ForEach(group.ids, id: \.self) { sessionId in
-                    if let session = sessions[sessionId] {
-                        let marked = markedForRemoval.contains(sessionId)
-                        SessionCard(
-                            appState: appState,
-                            sessionId: sessionId,
-                            session: session,
-                            isCompletion: onlySessionId != nil,
-                            density: density,
-                            compactProjectWidth: compactColumns.project,
-                            compactStatusWidth: compactColumns.status,
-                            markedForRemoval: marked
-                        )
-                        .equatable()
-                        .opacity(marked ? 0.6 : 1)
-                        .accessibilityHint(marked ? Text(L10n.shared["remove_idle_sessions_marked"]) : Text(""))
-                    }
+                    let marked = markedForRemoval.contains(sessionId)
+                    SessionCardSlot(
+                        appState: appState,
+                        sessionId: sessionId,
+                        row: appState.sessionRow(for: sessionId),
+                        held: snapshot?.sessions[sessionId],
+                        isCompletion: onlySessionId != nil,
+                        density: density,
+                        compactProjectWidth: compactColumns.project,
+                        compactStatusWidth: compactColumns.status,
+                        markedForRemoval: marked
+                    )
+                    .equatable()
+                    .opacity(marked ? 0.6 : 1)
+                    .accessibilityHint(marked ? Text(L10n.shared["remove_idle_sessions_marked"]) : Text(""))
                 }
             }
 
@@ -3253,7 +3316,7 @@ private struct SessionListView: View, Equatable {
                 let listed = appState.listedSessionIds(desktopOnly: desktopOnly)
                 if !listed.subtracting([only]).isEmpty {
                     SessionsExpandLink(count: listed.count) {
-                        withAnimation(NotchAnimation.open) {
+                        withAnimation(NotchAnimation.panelOpen) {
                             appState.surface = .sessionList
                             appState.cancelCompletionQueue()
                         }
@@ -3264,7 +3327,13 @@ private struct SessionListView: View, Equatable {
         .padding(.vertical, 4)
         // The same in both branches: inside the scroll view the content still
         // lays out at its natural height, so switching never flips it back.
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        // Past the budget, a card growing or shrinking changes nothing the
+        // list decides: it isn't handed the new height to redraw over.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            measuredHeight.value = height
+            let counted = SessionListMetrics.countedContentHeight(height, maxVisibleSessions: maxVisibleSessions)
+            if contentHeight != counted { contentHeight = counted }
+        }
         // Cards needing you sort to the top — but not while the pointer is on
         // the list, where a card moving would put another under the cursor
         // just as it clicks. The list re-sorts once the pointer leaves. The
@@ -3323,8 +3392,52 @@ private struct SessionListView: View, Equatable {
         }
         .onChange(of: isHidden, initial: true) { _, hidden in
             hiddenSnapshot = hidden
-                ? HiddenSnapshot(groups: groupedSessions, sessions: appState.sessions, markedForRemoval: liveMarkedForRemoval)
+                ? HiddenSnapshot(
+                    groups: groupedSessions,
+                    sessions: appState.sessions,
+                    entries: appState.sessionListEntries,
+                    markedForRemoval: liveMarkedForRemoval
+                )
                 : nil
+        }
+    }
+}
+
+/// A card in the session list, reading its session from the session's own
+/// row: an update of another session leaves it alone. A hidden list hands it
+/// the session it showed as it closed (`held`), and it reads nothing live.
+private struct SessionCardSlot: View, Equatable {
+    var appState: AppState
+    let sessionId: String
+    let row: SessionRow?
+    let held: SessionSnapshot?
+    let isCompletion: Bool
+    let density: SessionListDensity
+    let compactProjectWidth: CGFloat
+    let compactStatusWidth: CGFloat
+    let markedForRemoval: Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.appState === rhs.appState && lhs.sessionId == rhs.sessionId
+            && lhs.row === rhs.row && lhs.held == rhs.held
+            && lhs.isCompletion == rhs.isCompletion && lhs.density == rhs.density
+            && lhs.compactProjectWidth == rhs.compactProjectWidth && lhs.compactStatusWidth == rhs.compactStatusWidth
+            && lhs.markedForRemoval == rhs.markedForRemoval
+    }
+
+    var body: some View {
+        if let session = held ?? row?.snapshot {
+            SessionCard(
+                appState: appState,
+                sessionId: sessionId,
+                session: session,
+                isCompletion: isCompletion,
+                density: density,
+                compactProjectWidth: compactProjectWidth,
+                compactStatusWidth: compactStatusWidth,
+                markedForRemoval: markedForRemoval
+            )
+            .equatable()
         }
     }
 }
@@ -3926,14 +4039,14 @@ private struct QuotaFooterLine: View {
     /// Another limits line follows: less space below this one.
     var followedByLine = false
     @ObservedObject private var l10n = L10n.shared
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
 
     static let barWidth: CGFloat = 46
 
     var body: some View {
         // Countdowns tick once a minute while the list is open, and not at
         // all while it waits, collapsed.
-        TimelineView(PanelMinuteSchedule(paused: visibility?.isVisible == false)) { context in
+        TimelineView(PanelMinuteSchedule(paused: !contentVisible)) { context in
             let now = context.date
             let tooltip = UsageFooterText.limitsTooltip(
                 snapshot, stale: error != nil, usage: usage, l10n: l10n, now: now
@@ -3979,13 +4092,13 @@ private struct CodexLimitsFooterLine: View {
     /// Another footer line sits above: less space on top.
     let followsLine: Bool
     @ObservedObject private var l10n = L10n.shared
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
 
     var body: some View {
         // Like Claude's line: once a minute while the list is open, not at all
         // while it waits under the collapsed island, and on the current
         // minute as soon as it opens.
-        TimelineView(PanelMinuteSchedule(paused: visibility?.isVisible == false)) { context in
+        TimelineView(PanelMinuteSchedule(paused: !contentVisible)) { context in
             let now = context.date
             let limits = reading.snapshot(now: now).ordered
             let tooltip = UsageFooterText.codexLimitsTooltip(reading, l10n: l10n, now: now)
@@ -4178,7 +4291,9 @@ private struct UsageSparkline: View {
 private struct ThinScrollView<Content: View>: View {
     let maxHeight: CGFloat
     @ViewBuilder let content: Content
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
+    @Environment(\.panelContentBlackout) private var contentBlackout
+    @Environment(\.panelScrolling) private var scrolling
     /// Counts the list's openings. A list built afresh on each opening
     /// started at the top, where the cards that need you sort; one kept
     /// across openings has to go back there.
@@ -4186,10 +4301,17 @@ private struct ThinScrollView<Content: View>: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            content.background(OverlayScrollerStyle(openings: openings))
+            content.background(
+                OverlayScrollerStyle(
+                    visible: contentVisible,
+                    hiddenInBlackout: contentBlackout,
+                    openings: openings,
+                    scrolling: scrolling
+                )
+            )
         }
         .frame(maxHeight: maxHeight)
-        .onChange(of: visibility?.isVisible ?? true) { _, visible in
+        .onChange(of: contentVisible) { _, visible in
             if visible { openings += 1 }
         }
     }
@@ -4198,25 +4320,67 @@ private struct ThinScrollView<Content: View>: View {
 /// Preserve the thin overlay scrollbar even when the system prefers legacy
 /// scrollers. This view configures the enclosing native scroll view only;
 /// the cards and their observation stay in the existing SwiftUI hierarchy.
-private struct OverlayScrollerStyle: NSViewRepresentable {
+/// It also tells the panel's content when the list is being scrolled
+/// (`PanelScrolling.isScrolling`).
+struct OverlayScrollerStyle: NSViewRepresentable {
+    /// Whether the list is on screen. Revealing it scrolls it to the top in
+    /// the same update; leaving that to the `openings` change below showed
+    /// the old offset for a frame before jumping.
+    var visible = true
+    /// True during the opening blackout: suppresses the hosted NSScrollView at
+    /// the AppKit layer, so a MaskLayer lag cannot flash unclipped rows.
+    var hiddenInBlackout = false
     /// A change scrolls the list back to its top.
     var openings = 0
+    var scrolling: PanelScrolling?
 
     final class Coordinator {
+        var visible: Bool
         var openings: Int
-        init(openings: Int) { self.openings = openings }
+        init(visible: Bool, openings: Int) {
+            self.visible = visible
+            self.openings = openings
+        }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(openings: openings) }
+    func makeCoordinator() -> Coordinator { Coordinator(visible: visible, openings: openings) }
 
     final class Probe: NSView {
+        /// How long the list counts as scrolling after its last move outside
+        /// a live scroll: a wheel's clicks come with no start or end.
+        static let settleDelay: Duration = .milliseconds(150)
+
+        weak var scrolling: PanelScrolling?
+        /// This probe is what last marked the list as scrolling.
+        private var marksScrolling = false
         private weak var configuredScrollView: NSScrollView?
         private var styleObservation: NSKeyValueObservation?
+        private var scrollObservers: [NSObjectProtocol] = []
         private var applyingStyle = false
+        var hiddenInBlackout = false
+        private var inLiveScroll = false
+        private var lastOrigin: NSPoint?
+        private var settleTask: Task<Void, Never>?
+
+        deinit {
+            settleTask?.cancel()
+            scrollObservers.forEach(NotificationCenter.default.removeObserver)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            configure()
+            if window == nil {
+                detach()
+            } else {
+                configure()
+            }
+        }
+
+        /// The list stopped being a scroll view, or went away: perhaps
+        /// mid-scroll, before the scroll's end or the settle came.
+        func detach() {
+            stopObserving()
+            configuredScrollView = nil
         }
 
         override func viewDidMoveToSuperview() {
@@ -4224,9 +4388,12 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
             configure()
         }
 
+        /// SwiftUI calls this on every update of the list, which is every
+        /// session update: it only writes what differs.
         func configure() {
             guard let scroll = enclosingScrollView else { return }
             if configuredScrollView !== scroll {
+                stopObserving()
                 configuredScrollView = scroll
                 styleObservation = scroll.observe(\.scrollerStyle, options: [.new]) { [weak self] scroll, _ in
                     // NSScrollView mutations, including the system's preferred
@@ -4235,10 +4402,25 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
                         self?.applyStyle(to: scroll)
                     }
                 }
+                observeScrolling(of: scroll)
             }
             applyStyle(to: scroll)
-            scroll.verticalScroller?.controlSize = .mini
-            scroll.scrollerKnobStyle = .light
+            applyBlackout(to: scroll)
+            if let scroller = scroll.verticalScroller, scroller.controlSize != .mini {
+                scroller.controlSize = .mini
+            }
+            if scroll.scrollerKnobStyle != .light {
+                scroll.scrollerKnobStyle = .light
+            }
+        }
+
+        private func applyBlackout(to scroll: NSScrollView) {
+            let target: CGFloat = hiddenInBlackout ? 0 : 1
+            guard scroll.alphaValue != target else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            scroll.alphaValue = target
+            CATransaction.commit()
         }
 
         private func applyStyle(to scroll: NSScrollView) {
@@ -4248,25 +4430,97 @@ private struct OverlayScrollerStyle: NSViewRepresentable {
             scroll.scrollerStyle = .overlay
         }
 
+        private func observeScrolling(of scroll: NSScrollView) {
+            let center = NotificationCenter.default
+            let clip = scroll.contentView
+            lastOrigin = clip.bounds.origin
+            // A trackpad scroll and a dragged scroller are live scrolls.
+            let started = center.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.liveScrollChanged(true) }
+            }
+            let ended = center.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.liveScrollChanged(false) }
+            }
+            // A mouse wheel only moves the clip view.
+            clip.postsBoundsChangedNotifications = true
+            let moved = center.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clipBoundsChanged() }
+            }
+            scrollObservers = [started, ended, moved]
+        }
+
+        private func stopObserving() {
+            styleObservation?.invalidate()
+            styleObservation = nil
+            scrollObservers.forEach(NotificationCenter.default.removeObserver)
+            scrollObservers = []
+            settleTask?.cancel()
+            settleTask = nil
+            inLiveScroll = false
+            if marksScrolling { setScrolling(false) }
+        }
+
+        private func liveScrollChanged(_ live: Bool) {
+            inLiveScroll = live
+            settleTask?.cancel()
+            settleTask = nil
+            setScrolling(live)
+        }
+
+        private func clipBoundsChanged() {
+            guard let origin = configuredScrollView?.contentView.bounds.origin else { return }
+            // The list growing or shrinking changes the bounds' size alone.
+            guard origin != lastOrigin else { return }
+            lastOrigin = origin
+            guard !inLiveScroll else { return }
+            setScrolling(true)
+            settleTask?.cancel()
+            settleTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.settleDelay)
+                guard let self, !Task.isCancelled, !self.inLiveScroll else { return }
+                self.setScrolling(false)
+            }
+        }
+
+        private func setScrolling(_ scrolling: Bool) {
+            marksScrolling = scrolling
+            if self.scrolling?.isScrolling != scrolling { self.scrolling?.isScrolling = scrolling }
+        }
+
         func scrollToTop() {
             guard let scroll = enclosingScrollView, let document = scroll.documentView else { return }
             let clip = scroll.contentView
             let top = document.isFlipped ? 0 : max(0, document.frame.height - clip.bounds.height)
             guard clip.bounds.origin.y != top else { return }
+            // Not a scroll: nothing moves the list under the pointer.
+            lastOrigin = NSPoint(x: clip.bounds.origin.x, y: top)
             clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: top))
             scroll.reflectScrolledClipView(clip)
+            lastOrigin = clip.bounds.origin
         }
     }
 
-    func makeNSView(context: Context) -> Probe { Probe() }
+    static func dismantleNSView(_ view: Probe, coordinator: Coordinator) {
+        view.detach()
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.hiddenInBlackout = hiddenInBlackout
+        probe.scrolling = scrolling
+        return probe
+    }
 
     func updateNSView(_ view: Probe, context: Context) {
+        view.hiddenInBlackout = hiddenInBlackout
+        view.scrolling = scrolling
         view.configure()
-        if context.coordinator.openings != openings {
+        let revealed = visible && !context.coordinator.visible
+        context.coordinator.visible = visible
+        if revealed || context.coordinator.openings != openings {
             context.coordinator.openings = openings
             view.scrollToTop()
         }
-        DispatchQueue.main.async { [weak view] in view?.configure() }
     }
 }
 
@@ -4284,7 +4538,7 @@ enum BranchLabelMetrics {
     }
 }
 
-struct SessionIdentityLine: View {
+struct SessionIdentityLine: View, Equatable {
     let session: SessionSnapshot
     let sessionId: String
     let projectFontSize: CGFloat
@@ -4297,14 +4551,50 @@ struct SessionIdentityLine: View {
 
     private var displaySessionId: String { session.displaySessionId(sessionId: sessionId) }
 
+    /// The card redraws on each update of its session, a new tool or a new
+    /// reply; the line, laid out up to three times over (ViewThatFits), is
+    /// left as it was unless something it shows changed.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessionId == rhs.sessionId
+            && lhs.projectFontSize == rhs.projectFontSize && lhs.projectColor == rhs.projectColor
+            && lhs.sessionFontSize == rhs.sessionFontSize && lhs.sessionColor == rhs.sessionColor
+            && lhs.dividerColor == rhs.dividerColor
+            && Shown(lhs.session, sessionId: lhs.sessionId) == Shown(rhs.session, sessionId: rhs.sessionId)
+    }
+
+    /// What the line shows of its session, whichever way the settings read.
+    private struct Shown: Equatable {
+        let project: SessionHeadline
+        let title: SessionHeadline
+        let cwd: String?
+        let isRemote: Bool
+        let gitBranch: String?
+        let gitIsWorktree: Bool
+        let displaySessionId: String
+
+        nonisolated init(_ session: SessionSnapshot, sessionId: String) {
+            project = session.headline(showProjectName: true)
+            title = session.headline(showProjectName: false)
+            cwd = session.cwd
+            isRemote = session.isRemote
+            gitBranch = session.gitBranch
+            gitIsWorktree = session.gitIsWorktree
+            displaySessionId = session.displaySessionId(sessionId: sessionId)
+        }
+    }
+
     var body: some View {
         // With the status chip beside it the row can run out of room at large
         // text sizes. The short id goes first then: a name read whole beats an
         // id. A name too long either way keeps the id and truncates, as before.
-        ViewThatFits(in: .horizontal) {
-            line(showsShortId: true)
-            line(showsShortId: false)
-            line(showsShortId: true)
+        // Measured once per offer while the line stays as it is: the card's
+        // header measures it again whenever its session updates.
+        SizeCachingLayout {
+            ViewThatFits(in: .horizontal) {
+                line(showsShortId: true)
+                line(showsShortId: false)
+                line(showsShortId: true)
+            }
         }
     }
 
@@ -4590,7 +4880,7 @@ func startNotchCardJump(
             // Auto-collapse to collapsed surface on successful jump
             await MainActor.run {
                 guard kind.matches(appState.surface) else { return }
-                withAnimation(NotchAnimation.close) {
+                withAnimation(NotchAnimation.panelClose) {
                     appState.surface = .collapsed
                 }
             }
@@ -4637,6 +4927,7 @@ private struct SessionCard: View, Equatable {
     var compactStatusWidth: CGFloat = 64
     /// The remove-idle banner is up and would take this card.
     var markedForRemoval = false
+    @Environment(\.panelScrolling) private var scrolling
     @State private var hovering = false
     @State private var failureShakeOffset: CGFloat = 0
     @State private var jumpValidationTask: Task<Void, Never>?
@@ -4733,7 +5024,15 @@ private struct SessionCard: View, Equatable {
         .offset(x: failureShakeOffset)
         .contentShape(Rectangle())
         .onTapGesture { handleSessionClick() }
-        .onHover { h in withAnimation(NotchAnimation.micro) { hovering = h } }
+        .onHover { h in
+            // Cards pass under a still pointer as the list scrolls: their
+            // highlight follows without animating every one of them.
+            if scrolling?.isScrolling == true {
+                hovering = h
+            } else {
+                withAnimation(NotchAnimation.micro) { hovering = h }
+            }
+        }
         .onPanelContentHidden {
             if let task = jumpValidationTask {
                 task.cancel()
@@ -4860,6 +5159,7 @@ private struct SessionCard: View, Equatable {
                 sessionColor: Palette.ink(0.76),
                 dividerColor: Palette.ink(0.28)
             )
+            .equatable()
             // The line itself fills the gap up to the tags: a Spacer here took
             // a share of the row and truncated a short name beside blank space.
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -4910,6 +5210,7 @@ private struct SessionCard: View, Equatable {
                         isCompletionReply: msg.id == fullReplyId,
                         pinsHeight: isCompletion
                     )
+                    .equatable()
                 }
 
                 // What the agent is doing right now.
@@ -5057,7 +5358,8 @@ private struct SessionCard: View, Equatable {
 
     /// Cursor asked a question in its own UI (#265). There is no hook
     /// channel to answer from here, so show the question plus a hint
-    /// instead of an endless "thinking" indicator.
+    /// instead of an endless "thinking" indicator. The hint names where to
+    /// answer: Grok Build (Cursor)'s app, or Cursor CLI.
     private var cursorQuestionBlock: some View {
         VStack(alignment: .leading, spacing: 3) {
             if let question = session.cursorPendingQuestion, !question.isEmpty {
@@ -5072,7 +5374,7 @@ private struct SessionCard: View, Equatable {
                         .truncationMode(.tail)
                 }
             }
-            Text(L10n.shared["cursor_question_answer_hint"])
+            Text(L10n.shared[CursorQuestionHint.l10nKey(forSource: session.source)])
                 .font(.system(size: max(10, fontSize - 1), design: .monospaced))
                 .foregroundStyle(SessionCardStatus.needsYou.color.opacity(0.85))
         }
@@ -5314,7 +5616,7 @@ private struct SessionCard: View, Equatable {
                 await MainActor.run {
                     switch appState.surface {
                     case .sessionList, .completionCard:
-                        withAnimation(NotchAnimation.close) {
+                        withAnimation(NotchAnimation.panelClose) {
                             appState.surface = .collapsed
                         }
                     default:
@@ -5755,14 +6057,16 @@ private struct TerminalBadge: View {
         "trae": "com.trae.app",
         "traecn": "cn.trae.app",
         "qoder": "com.qoder.ide",
-        "droid": "com.factory.app",
+        "qoderwork": "com.qoder.work",
+        "droid": "ai.factory.desktop",
         "codebuddy": "com.tencent.codebuddy",
-        "codybuddycn": "com.tencent.codebuddy.cn",
-        "stepfun": "com.stepfun.app",
+        "codybuddycn": "com.tencent.codebuddycn",
+        "stepfun": "com.stepfun.stepcode",
         "codex": "com.openai.codex",
         "opencode": "ai.opencode.desktop",
         "aiwork": "com.alipay.dtcoder.ide",
         "aiwork-cli": "com.alipay.dtcoder.ide",
+        "workbuddy": "com.tencent.workbuddy.mac",
     ]
     private static var termIconCache: [String: NSImage] = [:]
 
@@ -5964,12 +6268,11 @@ private struct Line: Shape {
 
 // MARK: - Shared Helpers
 
-private let cliIconFiles: [String: String] = [
+let cliIconFiles: [String: String] = [
     "claude": "claude",
     "codex": "codex",
     "gemini": "gemini",
-    "antigravity": "antigravity",
-    "google-antigravity": "gemini",
+    "google-antigravity": "antigravity",
     "cursor": "cursor",
     "cursor-cli": "cursor",
     "trae": "trae",
@@ -5979,12 +6282,14 @@ private let cliIconFiles: [String: String] = [
     "copilot": "copilot",
     "qoder": "qoder",
     "qoder-cli": "qoder",
+    "qoder-cn": "qoder",
     "qoderwork": "qoder",
     "droid": "factory",
     "codebuddy": "codebuddy",
     "codybuddycn": "codebuddy",
     "stepfun": "stepfun",
     "workbuddy": "workbuddy",
+    "workbuddy-ai": "workbuddy",
     "hermes": "hermes",
     "grok": "grok",
     "qwen": "qwen",
@@ -5993,7 +6298,10 @@ private let cliIconFiles: [String: String] = [
     "omp": "pi",
     "opencode": "opencode",
     "cline": "cline",
+    // A stand-in for DeepSeek Harness Desktop's own icon (`cliIconAppBundleIds`).
     "dsh": "dsh",
+    // ZCode's app icon (zai-org/ZCode packages/desktop/build/icon.png).
+    "zcode": "zcode",
     // AiWork (formerly DTCoder). GUI and CLI share one asset, as qoder/qoder-cli
     // and cursor/cursor-cli do; the NSWorkspace branch in cliIcon() prefers the
     // installed app's own icon and falls back to this when AiWork is absent.
@@ -6007,16 +6315,28 @@ private let cliIconFiles: [String: String] = [
     "mimo": "mimo",
 ]
 
+/// Sources that show the installed app's own icon, by the app's bundle id;
+/// the bundled image (`cliIconFiles`) stands in while it is not installed.
+/// AiWork (formerly DTCoder) has its own. DeepSeek Harness's whale is
+/// DeepSeek's brand material, which its BRAND_GUIDELINES.md asks others not
+/// to present in a way that suggests endorsement, so CodeIsland does not
+/// ship it: DeepSeek Harness Desktop supplies it, and dsh.png stands in.
+let cliIconAppBundleIds: [String: String] = [
+    "aiwork": "com.alipay.dtcoder.ide",
+    "aiwork-cli": "com.alipay.dtcoder.ide",
+    "dsh": "com.deepseek.dsh",
+]
+
 private var cliIconCache: [String: NSImage] = [:]
 
 func cliIcon(source: String, size: CGFloat = 16) -> NSImage? {
     let key = "\(source)_\(Int(size))"
     if let cached = cliIconCache[key] { return cached }
 
-    // AiWork (formerly DTCoder): prefer the installed app's own icon, falling
-    // back to the bundled aiwork.png below when AiWork is not installed.
-    if source == "aiwork" || source == "aiwork-cli",
-       let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.alipay.dtcoder.ide") {
+    // The installed app's own icon first (`cliIconAppBundleIds`), then the
+    // bundled image below.
+    if let bundleId = cliIconAppBundleIds[source],
+       let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
         let icon = NSWorkspace.shared.icon(forFile: appURL.path)
         icon.size = NSSize(width: size, height: size)
         cliIconCache[key] = icon
@@ -6074,10 +6394,10 @@ private func monogramIcon(for source: String, size: CGFloat) -> NSImage {
 /// which a list kept across openings no longer does on every opening.
 struct SessionAgeTag: View {
     let start: Date
-    @Environment(\.panelContentVisibility) private var visibility
+    @Environment(\.panelContentVisible) private var contentVisible
 
     var body: some View {
-        TimelineView(PanelMinuteSchedule(anchor: start, paused: visibility?.isVisible == false)) { context in
+        TimelineView(PanelMinuteSchedule(anchor: start, paused: !contentVisible)) { context in
             SessionTag(Self.label(since: start, now: context.date))
         }
     }

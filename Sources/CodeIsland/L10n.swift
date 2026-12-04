@@ -324,6 +324,8 @@ final class L10n: ObservableObject {
         "panel": "Panel",
         "notch_animation_speed": "Open / Close Speed",
         "notch_animation_speed_desc": "How fast the island expands and collapses",
+        "panel_animations": "Animate Opening and Closing",
+        "panel_animations_desc": "Off opens and collapses the island instantly.",
         "max_visible_sessions": "Max Visible Sessions",
         "max_visible_sessions_desc": "Sessions beyond this limit will be scrollable",
         "list_only_claude_desktop_sessions": "Only list Claude Desktop sessions",
@@ -660,8 +662,10 @@ final class L10n: ObservableObject {
         "open_path": "Open",
         "copy_session_id": "Copy session ID",
 
-        // Cursor external question wait (#265)
-        "cursor_question_answer_hint": "Answer in Cursor to continue",
+        // A question Cursor asked in its own UI (#265): Cursor's app, Grok
+        // Build's since 2026-11-30, or Cursor CLI in its terminal
+        "cursor_question_answer_hint": "Answer in Grok Build (Cursor) to continue",
+        "cursor_cli_question_answer_hint": "Answer in Cursor CLI to continue",
         "next_step_answer_hint": "Answer in Claude Desktop to continue",
 
         // Session grouping
@@ -958,6 +962,8 @@ final class L10n: ObservableObject {
         "panel": "Panel",
         "notch_animation_speed": "Öffnungs-/Schließgeschwindigkeit",
         "notch_animation_speed_desc": "Wie schnell die Insel auf- und zuklappt",
+        "panel_animations": "Öffnen und Schließen animieren",
+        "panel_animations_desc": "Ausgeschaltet öffnet und schließt sich die Insel sofort.",
         "max_visible_sessions": "Maximal sichtbare Sitzungen",
         "max_visible_sessions_desc": "Sitzungen über diesem Limit werden scrollbar",
         "list_only_claude_desktop_sessions": "Nur Claude-Desktop-Sitzungen auflisten",
@@ -1298,8 +1304,10 @@ final class L10n: ObservableObject {
         "open_path": "Öffnen",
         "copy_session_id": "Sitzungs-ID kopieren",
 
-        // Cursor external question wait (#265)
-        "cursor_question_answer_hint": "Zum Fortfahren in Cursor antworten",
+        // A question Cursor asked in its own UI (#265): Cursor's app, Grok
+        // Build's since 2026-11-30, or Cursor CLI in its terminal
+        "cursor_question_answer_hint": "Zum Fortfahren in Grok Build (Cursor) antworten",
+        "cursor_cli_question_answer_hint": "Zum Fortfahren in Cursor CLI antworten",
         "next_step_answer_hint": "Zum Fortfahren in Claude Desktop antworten",
 
         // Session grouping
@@ -1600,6 +1608,8 @@ final class L10n: ObservableObject {
         "panel": "面板",
         "notch_animation_speed": "展开 / 收起速度",
         "notch_animation_speed_desc": "灵动岛展开和收起动画的快慢",
+        "panel_animations": "展开与收起动画",
+        "panel_animations_desc": "关闭后灵动岛瞬间展开和收起。",
         "max_visible_sessions": "最大显示会话数",
         "max_visible_sessions_desc": "超出数量的会话将通过滚动查看",
         "list_only_claude_desktop_sessions": "仅列出 Claude Desktop 会话",
@@ -1936,8 +1946,10 @@ final class L10n: ObservableObject {
         "open_path": "打开",
         "copy_session_id": "复制会话 ID",
 
-        // Cursor external question wait (#265)
-        "cursor_question_answer_hint": "请在 Cursor 中回答后继续",
+        // A question Cursor asked in its own UI (#265): Cursor's app, Grok
+        // Build's since 2026-11-30, or Cursor CLI in its terminal
+        "cursor_question_answer_hint": "请在 Grok Build (Cursor) 中回答后继续",
+        "cursor_cli_question_answer_hint": "请在 Cursor CLI 中回答后继续",
         "next_step_answer_hint": "请在 Claude Desktop 中回答后继续",
 
         // Session grouping
@@ -2238,6 +2250,8 @@ final class L10n: ObservableObject {
         "panel": "面板",
         "notch_animation_speed": "展開 / 收合速度",
         "notch_animation_speed_desc": "靈動島展開和收合動畫的快慢",
+        "panel_animations": "展開與收合動畫",
+        "panel_animations_desc": "關閉後靈動島瞬間展開和收合。",
         "max_visible_sessions": "最大顯示會話數",
         "max_visible_sessions_desc": "超出數量的會話將透過捲動檢視",
         "list_only_claude_desktop_sessions": "僅列出 Claude Desktop 會話",
@@ -2574,8 +2588,10 @@ final class L10n: ObservableObject {
         "open_path": "開啟",
         "copy_session_id": "複製會話 ID",
 
-        // Cursor external question wait (#265)
-        "cursor_question_answer_hint": "請在 Cursor 中回答後繼續",
+        // A question Cursor asked in its own UI (#265): Cursor's app, Grok
+        // Build's since 2026-11-30, or Cursor CLI in its terminal
+        "cursor_question_answer_hint": "請在 Grok Build (Cursor) 中回答後繼續",
+        "cursor_cli_question_answer_hint": "請在 Cursor CLI 中回答後繼續",
         "next_step_answer_hint": "請在 Claude Desktop 中回答後繼續",
 
         // Session grouping
@@ -2876,6 +2892,8 @@ final class L10n: ObservableObject {
         "panel": "パネル",
         "notch_animation_speed": "開閉スピード",
         "notch_animation_speed_desc": "アイランドが展開・収縮する速さ",
+        "panel_animations": "開閉アニメーション",
+        "panel_animations_desc": "オフにするとアイランドは即座に展開・収納されます。",
         "max_visible_sessions": "最大表示セッション数",
         "max_visible_sessions_desc": "この数を超えるセッションはスクロールして表示します",
         "list_only_claude_desktop_sessions": "Claude Desktop のセッションだけを一覧に表示",
@@ -3212,8 +3230,10 @@ final class L10n: ObservableObject {
         "open_path": "開く",
         "copy_session_id": "セッション ID をコピー",
 
-        // Cursor external question wait (#265)
-        "cursor_question_answer_hint": "続行するには Cursor で回答してください",
+        // A question Cursor asked in its own UI (#265): Cursor's app, Grok
+        // Build's since 2026-11-30, or Cursor CLI in its terminal
+        "cursor_question_answer_hint": "続行するには Grok Build (Cursor) で回答してください",
+        "cursor_cli_question_answer_hint": "続行するには Cursor CLI で回答してください",
         "next_step_answer_hint": "続行するには Claude Desktop で回答してください",
 
         // Session grouping
@@ -3514,6 +3534,8 @@ final class L10n: ObservableObject {
         "panel": "패널",
         "notch_animation_speed": "열기 / 닫기 속도",
         "notch_animation_speed_desc": "아일랜드가 펼쳐지고 접히는 속도",
+        "panel_animations": "열기 / 닫기 애니메이션",
+        "panel_animations_desc": "끄면 아일랜드가 즉시 펼쳐지고 접힙니다.",
         "max_visible_sessions": "최대 표시 세션 수",
         "max_visible_sessions_desc": "이 수를 넘는 세션은 스크롤해서 볼 수 있습니다",
         "list_only_claude_desktop_sessions": "Claude Desktop 세션만 목록에 표시",
@@ -3850,8 +3872,10 @@ final class L10n: ObservableObject {
         "open_path": "열기",
         "copy_session_id": "세션 ID 복사",
 
-        // Cursor external question wait (#265)
-        "cursor_question_answer_hint": "계속하려면 Cursor에서 답변하세요",
+        // A question Cursor asked in its own UI (#265): Cursor's app, Grok
+        // Build's since 2026-11-30, or Cursor CLI in its terminal
+        "cursor_question_answer_hint": "계속하려면 Grok Build (Cursor)에서 답변하세요",
+        "cursor_cli_question_answer_hint": "계속하려면 Cursor CLI에서 답변하세요",
         "next_step_answer_hint": "계속하려면 Claude Desktop에서 답변하세요",
 
         // Session grouping
@@ -4152,6 +4176,8 @@ final class L10n: ObservableObject {
         "panel": "Panel",
         "notch_animation_speed": "Açılma / Kapanma Hızı",
         "notch_animation_speed_desc": "Adanın ne kadar hızlı açılıp kapandığı",
+        "panel_animations": "Açılma ve Kapanma Animasyonu",
+        "panel_animations_desc": "Kapatıldığında ada anında açılıp kapanır.",
         "max_visible_sessions": "Maksimum Görünür Oturum",
         "max_visible_sessions_desc": "Bu sınırdan fazla oturumlar kaydırılabilir olacak",
         "list_only_claude_desktop_sessions": "Yalnızca Claude Desktop oturumlarını listele",
@@ -4488,8 +4514,10 @@ final class L10n: ObservableObject {
         "open_path": "Aç",
         "copy_session_id": "Oturum ID Kopyala",
 
-        // Cursor external question wait (#265)
-        "cursor_question_answer_hint": "Devam etmek için Cursor'da yanıtlayın",
+        // A question Cursor asked in its own UI (#265): Cursor's app, Grok
+        // Build's since 2026-11-30, or Cursor CLI in its terminal
+        "cursor_question_answer_hint": "Devam etmek için Grok Build (Cursor) uygulamasında yanıtlayın",
+        "cursor_cli_question_answer_hint": "Devam etmek için Cursor CLI'da yanıtlayın",
         "next_step_answer_hint": "Devam etmek için Claude Desktop'ta yanıtlayın",
 
         // Session grouping

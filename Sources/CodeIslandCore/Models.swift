@@ -54,6 +54,11 @@ public enum CLIProcessResolver {
         "/xiaomi mimo ai.app/contents/",
     ]
 
+    /// Where Qwen Code's standalone installer puts it (~/.local/lib/qwen-code,
+    /// with its own Node in node/bin) and where Qwen Code Desktop bundles it.
+    public static let qwenStandaloneInstallMarker = "/lib/qwen-code/"
+    public static let qwenDesktopRuntimeMarker = "/qwen code desktop.app/contents/resources/runtime/qwen-code/"
+
     public static func isMimoDesktopBundlePath(_ path: String) -> Bool {
         let lowercasedPath = path.lowercased()
         return mimoDesktopBundlePathMarkers.contains { lowercasedPath.contains($0) }
@@ -71,10 +76,26 @@ public enum CLIProcessResolver {
             // idle or drop the card as soon as each hook returns.
             return isTraeCNBundlePath(lowercasedPath)
         case "traecli":
+            // TRAE CLI 1.0 is `~/.local/share/trae-cli/trae-cli` (install.sh);
+            // TRAE CLI 2.0 runs `traex` from ~/.local/share/traecli/releases/<v>/
+            // (install_v2.sh). Both link `traecli` / `coco` to it, and the
+            // process carries the file's own name, not the link's. Matched by
+            // name, not by directory: 2.0 keeps its `rg` under the same root.
             return lowercasedPath.hasSuffix("/coco")
                 || lowercasedPath.hasSuffix("/traecli")
+                || lowercasedPath.hasSuffix("/trae-cli")
+                || lowercasedPath.hasSuffix("/traex")
                 || lowercasedPath.contains("/coco ")
                 || lowercasedPath.contains("/traecli ")
+                || lowercasedPath.contains("/trae-cli ")
+                || lowercasedPath.contains("/traex ")
+        case "codybuddycn":
+            // CodeBuddy CN's IDE (`CodeBuddy CN.app`, main binary `Electron`,
+            // helpers `CodeBuddy CN Helper …`). The generic `/codybuddycn` rule
+            // matched nothing, so its cards tracked the hook's throwaway shell.
+            // Not the international `CodeBuddy.app`.
+            return lowercasedPath.contains("/codebuddy cn.app/contents/")
+                || lowercasedPath.contains("/codebuddycn.app/contents/")
         case "codex":
             return lowercasedPath.hasSuffix("/codex") || lowercasedPath.contains("/codex ")
         case "claude":
@@ -87,10 +108,14 @@ public enum CLIProcessResolver {
             // the dsh-island plugin forwards events over the socket directly.
             return lowercasedPath.hasSuffix("/dsh") || lowercasedPath.contains("/dsh ")
         case "qwen":
+            // The standalone install and the desktop app's copy run on Node of
+            // their own, so the process is that `node`, inside the install.
             return lowercasedPath.hasSuffix("/qwen")
                 || lowercasedPath.hasSuffix("/qwen-code")
                 || lowercasedPath.contains("/qwen ")
                 || lowercasedPath.contains("/qwen-code ")
+                || lowercasedPath.contains(qwenStandaloneInstallMarker)
+                || lowercasedPath.contains(qwenDesktopRuntimeMarker)
         case "gemini":
             return lowercasedPath.hasSuffix("/gemini") || lowercasedPath.contains("/gemini ")
         case "grok":
@@ -98,10 +123,27 @@ public enum CLIProcessResolver {
             // $GROK_HOME/downloads (e.g. grok-0.2.106-macos-aarch64), while
             // package-manager installs may expose a plain `.../bin/grok`.
             let basename = (lowercasedPath as NSString).lastPathComponent
+            let inGrokDownloads = lowercasedPath.contains("/.grok/downloads/")
+                || lowercasedPath.contains("/grok/downloads/")
             return basename == "grok"
-                || (basename.hasPrefix("grok-")
-                    && (lowercasedPath.contains("/.grok/downloads/")
-                        || lowercasedPath.contains("/grok/downloads/")))
+                || (basename.hasPrefix("grok-") && inGrokDownloads)
+                // Grok Build 2.0's unified build (2026-11-30) is one binary,
+                // $GROK_HOME/downloads/agent-host-<version>-<platform>; grok,
+                // agent and cursor-agent are links to it, so the process runs
+                // under that name whichever link started it.
+                || ((basename == "agent-host" || basename.hasPrefix("agent-host-"))
+                    && (inGrokDownloads || lowercasedPath.contains("/.grok/bin/")
+                        || isUnderGrokHomeDownloads(lowercasedPath)))
+                // Homebrew's grok-build cask runs the versioned binary from
+                // its Caskroom: Caskroom/grok-build/<v>/grok-<v>-<os>-<arch>.
+                || lowercasedPath.contains("/caskroom/grok-build/")
+                || lowercasedPath.contains("/caskroom/grok-build@")
+        case "cursor":
+            // Cursor's app installs as Grok Build.app since 2026-11-30. Its
+            // executable is still `Cursor` (3.32.25); the bundle keeps it
+            // matched should that change too.
+            return lowercasedPath.contains("/cursor")
+                || lowercasedPath.contains("/grok build.app/contents/")
         case "cursor-cli":
             // Cursor's CLI agent installs to ~/.local/share/cursor-agent/versions/<v>/cursor-agent
             // and is also referenced by /cursor-agent/index.js when invoked via Node.
@@ -125,7 +167,7 @@ public enum CLIProcessResolver {
                 || lowercasedPath.contains("/agy ")
                 || lowercasedPath.contains("/google-antigravity")
         case "minimax":
-            // MiniMax Code CLI is `mcode` (npm @minimax-ai/code). The Node
+            // MiniMax Code is `mcode` (npm @minimax-ai/code). The Node
             // runtime renames the process title to `minimax-code`, so the
             // renamed spelling shows up in argv where other CLIs carry their
             // launch path; the npm layout covers launches that keep the
@@ -136,6 +178,15 @@ public enum CLIProcessResolver {
                 || lowercasedPath.contains("/@minimax-ai/code/")
         case "mimo":
             return isMimoCLIPath(lowercasedPath)
+        case "stepfun":
+            // Step Code: the CLI is `~/.stepcode/bin/step` (its install.sh),
+            // the desktop app `StepCode.app`. Not the rest of ~/.stepcode:
+            // its agent/bin holds the rg and fd the agent runs. The generic
+            // `/stepfun` rule is the old StepFun entry's.
+            return lowercasedPath.contains("/stepcode.app/contents/")
+                || lowercasedPath.hasSuffix("/.stepcode/bin/step")
+                || lowercasedPath.contains("/.stepcode/bin/step ")
+                || lowercasedPath.contains("/stepfun")
         case "pi":
             // pi and Oh My Pi by name: as a substring, "/pi" is also pinentry,
             // pip, pico, and every program under a home folder like /Users/pierre.
@@ -144,6 +195,82 @@ public enum CLIProcessResolver {
         default:
             return lowercasedPath.contains("/\(normalizedSource)")
         }
+    }
+
+    /// A `GROK_HOME` other than `~/.grok` (`~/.grok-work`, say) holds its
+    /// own `downloads/`: a directory whose name starts with `.grok` or `grok`.
+    static func isUnderGrokHomeDownloads(_ lowercasedPath: String) -> Bool {
+        let components = lowercasedPath.split(separator: "/")
+        guard let index = components.lastIndex(of: "downloads"), index > 0 else { return false }
+        let home = components[index - 1]
+        return home.hasPrefix(".grok") || home.hasPrefix("grok")
+    }
+
+    /// A Grok binary started for Grok's background service rather than for a
+    /// session (Grok Build 2.0.9's help): `agent-host run`, the service
+    /// itself from its bundle, and `agent-host warm`, the compile cache the
+    /// installer writes; the hook service the service starts over stdio,
+    /// `host-server` (`host stdio`); the shared leader that manages the
+    /// service (`leader …`, `agent leader`); the shared workspace and
+    /// Cursor's private worker (`workspace`, `worker`, `cursor-worker`).
+    /// The unified binary under its own name takes `warm` and `run`
+    /// directly. None of them runs a session: matched by cwd one would claim
+    /// a session's card, and the long-lived ones outlive the TUI that started
+    /// them, so once launchd adopted one the orphan sweep would SIGTERM it.
+    public static func isGrokBackgroundInvocation(_ arguments: [String]) -> Bool {
+        guard let program = arguments.first else { return false }
+        let rest = arguments.dropFirst().map { $0.lowercased() }
+        guard let first = rest.first else { return false }
+        if (program as NSString).lastPathComponent.lowercased().hasPrefix("agent-host"),
+           first == "warm" || first == "run" {
+            return true
+        }
+        if grokBackgroundSubcommands.contains(first) { return true }
+        return first == "agent" && rest.dropFirst().first == "leader"
+    }
+
+    static let grokBackgroundSubcommands: Set<String> = [
+        "agent-host", "host-server", "host", "leader", "workspace", "worker", "cursor-worker",
+    ]
+
+    /// Grok Build 2.0's background service runs on node by default, unpacked
+    /// with its scripts under the Grok home's `runtime/` folder
+    /// (`~/.grok/runtime/…/node/bin/node`).
+    public static func isGrokRuntimePath(_ path: String) -> Bool {
+        let components = path.lowercased().split(separator: "/")
+        return components.indices.dropFirst().contains { index in
+            components[index] == "runtime"
+                && (components[index - 1].hasPrefix(".grok") || components[index - 1].hasPrefix("grok"))
+        }
+    }
+
+    /// The service's own script, wherever its runtime was unpacked
+    /// (`…/host-dist/bin/xai-grok-agent-host.cjs`) and whatever runs it:
+    /// node by default, but Grok 2.0.9 also reads GROK_AGENT_HOST_DENO and
+    /// GROK_AGENT_HOST_BACKEND.
+    public static func isGrokServiceArguments(_ arguments: [String]) -> Bool {
+        arguments.contains { $0.lowercased().contains("xai-grok-agent-host") }
+    }
+
+    /// The Grok session's process for a hook, from its ancestry (nearest
+    /// first): a Grok TUI that runs its hooks itself, as Grok did before 2.0.
+    /// Nil when the hook ran in Grok Build 2.0's background service, which
+    /// runs every session's agent and hooks — a process under its runtime
+    /// folder or running its script, on whichever interpreter, or a Grok
+    /// binary in a background role (`isGrokBackgroundInvocation`) — or when
+    /// no Grok process is above it. The service is no session's process: it
+    /// serves them all and outlives the TUI that started it, and above it is
+    /// only that first TUI.
+    public static func grokSessionPID(ancestry: [HookIntake.Ancestor]) -> Int32? {
+        for ancestor in ancestry {
+            let path = ancestor.executablePath ?? ""
+            if isGrokRuntimePath(path) { return nil }
+            if sourceMatchesExecutablePath(path, source: "grok") {
+                return isGrokBackgroundInvocation(ancestor.arguments()) ? nil : ancestor.pid
+            }
+            if isGrokServiceArguments(ancestor.arguments()) { return nil }
+        }
+        return nil
     }
 
     /// When the caller passed `--source cursor` or `--source qoder` but the
@@ -173,6 +300,61 @@ public enum CLIProcessResolver {
         return nil
     }
 
+    /// CodeBuddy CN's IDE runs the same agent as CodeBuddy and fires the hooks
+    /// in ~/.codebuddy/settings.json, which say `--source codebuddy`: its own
+    /// `~/.codebuddycn` holds no hooks. The hook process inherits the IDE's
+    /// bundle id, which is all that tells the editions apart.
+    public static func editionOverride(source: String?, hostBundle: String?) -> String? {
+        guard SessionSnapshot.normalizedSupportedSource(source) == "codebuddy",
+              let hostBundle,
+              SessionSnapshot.sourceForAppBundleId(hostBundle) == "codybuddycn" else { return nil }
+        return "codybuddycn"
+    }
+
+    /// Qoder CN's IDE and desktop app fire the hooks in ~/.qoder-cn, which
+    /// report `qoder-cli` as the Qoder CN CLI's own do, and a CLI run in the
+    /// IDE's integrated terminal inherits the IDE's bundle id: only the
+    /// ancestry tells the IDE's agent from a CLI in its terminal. Walking up
+    /// from the hook, a Qoder CLI reached before any app's process is such a
+    /// CLI, and its card stays a CLI card in that terminal, as the
+    /// international Qoder's CLI is told from its IDE (`cliVariantOverride`).
+    public static func isCLIInAppTerminal(
+        source: String?,
+        hostBundle: String?,
+        ancestry: [HookIntake.Ancestor]
+    ) -> Bool {
+        guard SessionSnapshot.normalizedSupportedSource(source) == "qoder-cli",
+              let hostBundle,
+              SessionSnapshot.sourceForAppBundleId(hostBundle) == "qoder-cli" else { return false }
+        for ancestor in ancestry {
+            if let path = ancestor.executablePath?.lowercased(), path.contains(".app/contents/") {
+                return false
+            }
+            if isQoderCLIProcess(executablePath: ancestor.executablePath, arguments: ancestor.arguments) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// A Qoder CLI: the international `qodercli` or the China `qoderclicn`,
+    /// a native build (versioned files under ~/.qoder/bin, ~/.qoder-cn/bin) or
+    /// the npm package Node runs, named by its script or by the command it was
+    /// started through (`qodercn` is the China package's other command).
+    static func isQoderCLIProcess(executablePath: String?, arguments: () -> [String]) -> Bool {
+        if let executablePath, isQoderCLIPath(executablePath) { return true }
+        return arguments().dropFirst().contains(where: isQoderCLIPath)
+    }
+
+    private static func isQoderCLIPath(_ path: String) -> Bool {
+        let lowercasedPath = path.lowercased()
+        let name = (lowercasedPath as NSString).lastPathComponent
+        return name == "qodercli" || name == "qoderclicn" || name == "qodercn"
+            || name.hasPrefix("qodercli-") || name.hasPrefix("qoderclicn-")
+            || lowercasedPath.contains("/@qoder-ai/qodercli/")
+            || lowercasedPath.contains("/@qodercn-ai/qoderclicn/")
+    }
+
     /// The source the bridge stamps on an event, and whether it came through
     /// another agent's hook (`_via_plugin`).
     ///
@@ -199,13 +381,15 @@ public enum CLIProcessResolver {
         sourceTag: String?,
         payloadSource: String?,
         cursorPayload: Bool = false,
+        hostBundle: String? = nil,
         ancestry: [(pid: Int32, executablePath: String?)]
     ) -> (source: String?, viaPlugin: Bool) {
         let declared = sourceTag
             ?? SessionSnapshot.normalizedSupportedSource(payloadSource)
             ?? (cursorPayload ? CursorHookPayload.source : nil)
         let inferred = declared ?? inferSource(ancestry: ancestry)
-        let effective = cliVariantOverride(declaredSource: inferred, ancestry: ancestry) ?? inferred
+        let variant = cliVariantOverride(declaredSource: inferred, ancestry: ancestry) ?? inferred
+        let effective = editionOverride(source: variant, hostBundle: hostBundle) ?? variant
         let viaPlugin = declared == nil && effective != nil && effective != "claude"
         return (effective, viaPlugin)
     }
@@ -249,6 +433,21 @@ public enum CLIProcessResolver {
         }
 
         return immediateParentPID
+    }
+
+    /// TRAE CLI 2.0 runs its `traex` as a server too: the per-user daemon
+    /// (`traex app-server daemon …`, its records under
+    /// ~/.trae/cli/app-server-daemon) and the `traex app-server` other apps
+    /// start. The daemon can run conversations from several terminals at once,
+    /// so their hooks can fire from it, and it outlives the TUI that started
+    /// it: a `traex` with an `app-server` argument is never one session's
+    /// process. Any position counts; a TUI misread as one only goes untracked.
+    ///
+    /// The subcommand has that one spelling: Codex's CLI, which traex derives
+    /// from, gives it no alias, and Codex's daemon starts its server as
+    /// `app-server --listen unix://`. Any other word is a prompt to the TUI.
+    public static func isTraeCliAppServer(arguments: [String]) -> Bool {
+        arguments.dropFirst().contains("app-server")
     }
 
     /// The bundle id of ChatGPT's helper apps: in ChatGPT 26.1120
@@ -335,6 +534,35 @@ public enum CLIProcessResolver {
         return arguments[index]
     }
 
+    /// Codex's app-server daemon, the shared background server Codex CLI's
+    /// TUI runs its threads in by default since 0.157 (`daemon_auto_start`):
+    /// the first TUI starts it, detached, from the package under
+    /// `~/.codex/packages/app-server-daemon` as `codex app-server --listen
+    /// unix:// [--remote-control] --analytics-default-enabled [-c …]
+    /// [--managed-daemon]`, and every TUI connects to it. Any app-server a
+    /// user puts on a socket (`unix://PATH`, `ws://IP:PORT`) serves whoever
+    /// connects as well. It runs every client's threads and fires their
+    /// hooks, and it outlives the TUI that started it: it is never one
+    /// session's process. An app-server on stdio, the default, has the one
+    /// client that started it: Codex Desktop, an IDE, Claude Code's Codex
+    /// plugin.
+    public static func isCodexAppServerDaemon(arguments: [String]) -> Bool {
+        guard isCodexAppServerInvocation(arguments) else { return false }
+        for (index, argument) in arguments.enumerated() {
+            if argument == "--managed-daemon" || argument == "--remote-control" { return true }
+            let listen: String?
+            if argument == "--listen" {
+                listen = arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
+            } else if argument.hasPrefix("--listen=") {
+                listen = String(argument.dropFirst("--listen=".count))
+            } else {
+                listen = nil
+            }
+            if let listen, !listen.lowercased().hasPrefix("stdio") { return true }
+        }
+        return false
+    }
+
     /// Subcommands that never write a rollout. ChatGPT keeps `exec-server`
     /// (cloud environments) running next to Desktop's app-server, from its
     /// Resources directory.
@@ -346,9 +574,11 @@ public enum CLIProcessResolver {
     /// What a process running ChatGPT's bundled Codex binary is to session
     /// discovery, from its argv and its parent (`ancestry[0]` is the Codex
     /// process). The same file runs Desktop's app-server, which hosts every
-    /// Desktop thread; ChatGPT's helpers, which host none and must not claim
-    /// rollouts by cwd; and everything else (a terminal TUI, `exec`, the
-    /// app-server Claude Code's Codex plugin starts), which owns its own.
+    /// Desktop thread; ChatGPT's helpers and an app-server daemon
+    /// (``isCodexAppServerDaemon(arguments:)``), which host no thread of
+    /// their own and must not claim rollouts by cwd; and everything else (a
+    /// terminal TUI, `exec`, the app-server Claude Code's Codex plugin
+    /// starts), which owns its own.
     public static func codexBundledProcessRole(ancestry: [ProcessAncestor]) -> CodexProcessRole? {
         guard let process = ancestry.first else { return nil }
         if codexDesktopTermBundle(ancestry: ancestry) != nil {
@@ -358,7 +588,99 @@ public enum CLIProcessResolver {
            codexNonSessionSubcommands.contains(subcommand) {
             return nil
         }
+        if isCodexAppServerDaemon(arguments: process.arguments) {
+            return nil
+        }
         return .session
+    }
+
+    /// What a `codex` that is never a thread's terminal side runs, besides
+    /// ``codexNonSessionSubcommands``: every app-server (the daemon, and the
+    /// one on stdio an IDE starts in the same folder), and the rest of Codex
+    /// 0.173's commands that run no thread of their own (`Subcommand` in
+    /// codex-rs/cli/src/main.rs; `a` and `cloud-tasks` are aliases,
+    /// `mcp-server` an older release's).
+    static let codexNonClientSubcommands: Set<String> = codexNonSessionSubcommands.union([
+        "app-server", "a", "app", "archive", "cloud-tasks", "delete", "doctor",
+        "execpolicy", "git-credential", "mcp-server", "migrate-nfs-db",
+        "migrate-rollouts", "plugin", "queue", "remote-control", "tcp-tunnel",
+        "unarchive", "update",
+    ])
+
+    /// A `codex` that can be the terminal side of a thread the app-server
+    /// daemon runs (``isCodexAppServerDaemon(arguments:)``): the TUI
+    /// (`codex`, `codex "a prompt"`, `resume`, `fork`, `agents`), `exec`
+    /// or `review`. The daemon's hooks name no process, so this is what a
+    /// card of theirs looks for in its folder. Run as `codex`: for tool
+    /// calls, in the thread's folder, Codex runs its own binary as
+    /// `apply_patch` (argv[0]) and as `--codex-run-as-…` helpers (argv[1];
+    /// codex-rs/arg0, rust-v0.173.0).
+    public static func isCodexThreadClient(executablePath: String, arguments: [String]) -> Bool {
+        guard sourceMatchesExecutablePath(executablePath, source: "codex"),
+              let program = arguments.first,
+              (program as NSString).lastPathComponent == "codex" else { return false }
+        if arguments.count > 1, arguments[1].hasPrefix("--codex-run-as-") { return false }
+        if runsCodexServer(arguments) { return false }
+        guard let subcommand = codexSubcommand(arguments) else { return true }
+        return !codexNonClientSubcommands.contains(subcommand)
+    }
+
+    /// The servers a `codex` can run, each never a thread's terminal side.
+    static let codexServerSubcommands: Set<String> = ["app-server", "mcp-server", "exec-server"]
+
+    /// Whether a `codex` runs one of ``codexServerSubcommands``, named
+    /// anywhere before `--`. ``codexSubcommand(_:)`` reads past `-c` pairs
+    /// only, so any other option in front hides it: `--profile p
+    /// app-server`, `-m o3 mcp-server`, `--config=k=v exec-server`. Telling
+    /// an option's value from a subcommand needs Codex's whole option table;
+    /// only `-C`/`--cd`'s, a folder that can bear such a name, is read past.
+    static func runsCodexServer(_ arguments: [String]) -> Bool {
+        var index = 1
+        while index < arguments.count, arguments[index] != "--" {
+            let argument = arguments[index]
+            if codexServerSubcommands.contains(argument) { return true }
+            index += argument == "-C" || argument == "--cd" ? 2 : 1
+        }
+        return false
+    }
+
+    /// The folder a `codex` launched in `launchFolder` runs its thread in,
+    /// as Codex 0.173 resolves it (core/src/config/mod.rs): `-C`/`--cd DIR`,
+    /// against the launch folder when relative, made lexically normal
+    /// (utils/absolute-path/src/absolutize.rs); otherwise the launch folder,
+    /// as Codex never changes its own. Nil for `--worktree`: the thread runs
+    /// in a new managed worktree that no argument names. Not seen here: a
+    /// thread moved by `/cd` or `/worktree`, or a resume that goes back to
+    /// the session's own folder.
+    public static func codexThreadFolder(arguments: [String], launchFolder: String) -> String? {
+        var folder: String?
+        var index = 1
+        while index < arguments.count, arguments[index] != "--" {
+            let argument = arguments[index]
+            index += 1
+            if argument == "--worktree" { return nil }
+            if argument == "-C" || argument == "--cd" {
+                if index < arguments.count { folder = arguments[index] }
+                index += 1
+            } else if argument.hasPrefix("--cd=") {
+                folder = String(argument.dropFirst("--cd=".count))
+            } else if argument.hasPrefix("-C=") {
+                folder = String(argument.dropFirst("-C=".count))
+            } else if argument.hasPrefix("-C") {
+                folder = String(argument.dropFirst("-C".count))
+            }
+        }
+        guard let folder else { return launchFolder }
+        var components: [Substring] = []
+        for component in (folder.hasPrefix("/") ? folder : launchFolder + "/" + folder).split(separator: "/") {
+            if component == "." { continue }
+            if component == ".." {
+                if !components.isEmpty { components.removeLast() }
+                continue
+            }
+            components.append(component)
+        }
+        return "/" + components.joined(separator: "/")
     }
 
     /// Walk the process ancestry and return the first known CLI source whose binary
@@ -497,9 +819,20 @@ public struct HookEvent {
     /// and `agent_id`, a subagent's included, which gets a card of its own. Read
     /// as a subagent, a DSH conversation's tool steps and approvals were filed
     /// under a subagent of its own card instead of on the card.
+    ///
+    /// So does Cline's SDK (the `cline` CLI, the desktop app): every hook
+    /// carries the running agent's `agent_id`, the session's own agent's too;
+    /// a subagent is the one with a `parent_agent_id`, and HookIntake gives it
+    /// a card of its own under the session's (`ClineHookPayload`).
+    ///
+    /// Kimi Code puts the id of the agent that asked on its approval hooks
+    /// (PermissionRequest / PermissionResult), `main` for the conversation
+    /// itself; no other Kimi hook carries one, and its subagents report as
+    /// SubagentStart / SubagentStop under the session. A prompt waits on the
+    /// user whichever agent put it, so it belongs on the card.
     static func agentIdMarksSubagent(source: String?) -> Bool {
         switch SessionSnapshot.normalizedSupportedSource(source) {
-        case "trae", "traecn", "dsh": return false
+        case "trae", "traecn", "dsh", "kimi", "cline": return false
         default: return true
         }
     }

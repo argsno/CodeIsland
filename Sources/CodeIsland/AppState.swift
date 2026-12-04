@@ -46,10 +46,99 @@ final class AppState {
         let promptPreview: String?
     }
 
-    var sessions: [String: SessionSnapshot] = [:]
+    var sessions: [String: SessionSnapshot] = [:] {
+        didSet { sessionsDidChange() }
+    }
+    /// One observable row per session (`SessionRow`).
+    @ObservationIgnored private var sessionRows: [String: SessionRow] = [:]
+    /// What the open list arranges its cards by: their order, and what
+    /// places each one in a section or a compact column.
+    private(set) var liveSessionOrder = LiveSessionOrder()
+    private(set) var sessionListEntries: [String: SessionListEntry] = [:]
+    /// `!sessions.isEmpty`, for the panel around the list: read from
+    /// `sessions`, it redrew on every update of every session.
+    /// (`totalSessionCount` follows `sessions` here too.)
+    private(set) var hasSessions = false
+    /// Whether the header's remove-idle button has cards to take.
+    private(set) var removableIdleSessions = RemovableIdleSessions()
+
+    /// The row that follows `sessionId`, nil once the session is gone.
+    /// Looking it up observes nothing.
+    func sessionRow(for sessionId: String) -> SessionRow? {
+        sessionRows[sessionId]
+    }
+
+    /// Brings the rows, the list's order and entries and the panel's
+    /// session counts up to date after `sessions` changed. Each is written
+    /// only when it differs, so a view reading one redraws only when what it
+    /// reads did; and worked out again only when what it turns on changed —
+    /// a working session's tool or reply moves no card.
+    private func sessionsDidChange() {
+        var changed: [String] = []
+        var reorder = false
+        for (id, snapshot) in sessions {
+            if let row = sessionRows[id] {
+                guard row.snapshot != snapshot else { continue }
+                if !reorder, SessionListOrdering.placement(row.snapshot) != SessionListOrdering.placement(snapshot) {
+                    reorder = true
+                }
+                row.snapshot = snapshot
+            } else {
+                sessionRows[id] = SessionRow(snapshot)
+                reorder = true
+            }
+            changed.append(id)
+        }
+        let removed = sessionRows.count > sessions.count
+        if removed {
+            sessionRows = sessionRows.filter { sessions[$0.key] != nil }
+        }
+
+        let any = !sessions.isEmpty
+        if hasSessions != any { hasSessions = any }
+        if totalSessionCount != sessions.count { totalSessionCount = sessions.count }
+
+        guard removed || !changed.isEmpty else { return }
+        var updated: [String: SessionListEntry] = [:]
+        for id in changed {
+            guard let session = sessions[id] else { continue }
+            let entry = SessionListEntry(session)
+            if sessionListEntries[id] != entry { updated[id] = entry }
+        }
+        let entriesChanged = removed || !updated.isEmpty
+        if entriesChanged {
+            var entries = removed ? sessionListEntries.filter { sessions[$0.key] != nil } : sessionListEntries
+            entries.merge(updated) { $1 }
+            sessionListEntries = entries
+        }
+        // A card's state or listing moves it as well as its placement does.
+        if reorder || entriesChanged || removed { sessionListOrderDidChange() }
+        if entriesChanged { removableIdleSessionsDidChange() }
+    }
+
+    /// Re-orders the list after a session or a request queue changed.
+    private func sessionListOrderDidChange() {
+        // The order compares two sessions at a time, so the desktop list's
+        // order is the whole list's with the others left out.
+        let all = sessionListOrder(desktopOnly: false)
+        let listed = listedSessionIds(desktopOnly: true)
+        let order = LiveSessionOrder(all: all, desktopOnly: all.filter(listed.contains))
+        if liveSessionOrder != order { liveSessionOrder = order }
+    }
+
+    private func removableIdleSessionsDidChange() {
+        let removable = RemovableIdleSessions(
+            inFullList: !idleSessionRemovalSelection(desktopOnly: false).isEmpty,
+            inDesktopList: !idleSessionRemovalSelection(desktopOnly: true).isEmpty
+        )
+        if removableIdleSessions != removable { removableIdleSessions = removable }
+    }
+
     var activeSessionId: String?
     var permissionQueue: [PermissionRequest] = [] {
         didSet {
+            sessionListOrderDidChange()
+            removableIdleSessionsDidChange()
             followUps.waitingChanged()
             PushNotifier.shared.requestsChanged()
         }
@@ -69,6 +158,8 @@ final class AppState {
                 let queued = Set(questionQueue.map(\.id))
                 questionDrafts = questionDrafts.filter { queued.contains($0.key) }
             }
+            sessionListOrderDidChange()
+            removableIdleSessionsDidChange()
             followUps.waitingChanged()
             PushNotifier.shared.requestsChanged()
         }
@@ -190,6 +281,14 @@ final class AppState {
     /// `beforeSubmitPrompt` arrives twice (#377). See ``CursorHookPayload``.
     @ObservationIgnored
     var cursorHookDeliveries = CursorHookDeliveryFilter()
+    /// Kiro CLI's V3 runs CodeIsland's hook from ~/.kiro/hooks and from the
+    /// codeisland agent alike, with one stdin. See ``KiroHookPayload``.
+    @ObservationIgnored
+    var kiroHookDeliveries = CursorHookDeliveryFilter(window: KiroHookPayload.repeatWindow)
+    /// The Copilot CLI version a session runs on, for whether its permission
+    /// prompts are real (`admitsCopilotPermissionPrompt`). Tests swap it.
+    @ObservationIgnored
+    var copilotSessionVersion: (String) -> String? = { CopilotPermissionPrompt.sessionVersion(sessionId: $0) }
     /// Claude Code compacting finished sessions in the background: the
     /// compaction's own hooks leave the card as it was. See
     /// ``BackgroundCompactionFilter``.
@@ -216,6 +315,10 @@ final class AppState {
     /// real daemon on the developer's machine.
     @ObservationIgnored
     var aiworkStateDirOverride: String?
+    /// Several state dirs in place of `aiworkStateDirOverride`, as
+    /// `defaultStateDirs()` gives for two AiWork distributions. Tests only.
+    @ObservationIgnored
+    var aiworkStateDirsOverride: [String]?
     /// Guards overlapping `agent.stats` reconciles from the 3s rediscovery timer.
     @ObservationIgnored
     var aiworkReconcileInFlight = false
@@ -380,6 +483,16 @@ final class AppState {
     private let processMonitor = SessionProcessMonitor()
     /// Sessions in the grace period after their process exited, with that process.
     private var exitingSessions: [String: ProcessIdentity] = [:]
+    /// Sessions whose process tryMonitorSession is looking for by folder:
+    /// one scan at a time per card, however many hooks it gets meanwhile.
+    @ObservationIgnored
+    private(set) var processScansInFlight: Set<String> = []
+    /// Finds the TUIs, in a folder, a card that Codex's app-server daemon
+    /// feeds could be bound to. Tests swap it.
+    @ObservationIgnored
+    var codexThreadClientFinder: @Sendable (String) -> [pid_t] = {
+        AgentProcessFinder.findCodexThreadClientPids(inCwd: $0)
+    }
     /// Run-local tombstones keep passive discovery from immediately restoring cards the user removed.
     @ObservationIgnored var manuallyRemovedSessions: [String: Date] = [:]
     /// The connected group recorded at removal time; real activity revives all of its members together.
@@ -591,6 +704,78 @@ final class AppState {
         return daemonBackedSources.contains(normalized)
     }
 
+    /// What the cleanup tick does with a card that has been thinking with no
+    /// tool and no hook for a while, its process watched.
+    enum QuietTurnStep: Equatable {
+        /// Leave it thinking.
+        case wait
+        /// Read its transcript for the turn's end (`checkNativeAppTurnEnded`).
+        case readTurnEnd
+        /// Settle it idle.
+        case settle
+    }
+
+    /// How long a watched card may think with no tool and no hook before it
+    /// settles idle: agents can think for several minutes.
+    nonisolated static let monitoredThinkingTimeout: TimeInterval = 300
+    /// The same for the apps in `quickSettlingAppBundleIds`.
+    nonisolated static let nativeAppThinkingTimeout: TimeInterval = 30
+    /// How long a native app's card is quiet before its transcript is read
+    /// for the turn's end.
+    nonisolated static let nativeTurnReadDelay: TimeInterval = 3
+
+    /// The native apps whose quiet card settles idle after 30 s: those mapped
+    /// up to 1.0.42, which keep the behaviour they had. A native app writes
+    /// its transcript as it goes, so for Codex, Qoder and CodeBuddy, whose
+    /// transcripts are read, a turn end not found by then was taken to be
+    /// missed. An app mapped since then (Kimi Code, Qwen Code, ZCode, the
+    /// OpenClaw app, OpenCode's beta and dev builds, …) has none of them read
+    /// and settles like a CLI: its transcript, if read, from 3 s, else the
+    /// 300 s timeout. A desktop agent thinking for minutes no longer reads as
+    /// idle after 30 s. A fixed list, the bundle ids `appBundleSources` had at
+    /// 90091ff: mapping an app never adds it here.
+    nonisolated static let quickSettlingAppBundleIds: Set<String> = [
+        "com.google.GeminiMacOS",
+        "com.todesktop.230313mzl4w4u92",
+        "com.trae.app",
+        "cn.trae.app",
+        "com.qoder.ide",
+        "com.qoder.app",
+        "com.qodercn.app",
+        "com.factory.app",
+        "com.tencent.codebuddy",
+        "com.tencent.codebuddy.cn",
+        "com.stepfun.app",
+        "com.openai.codex",
+        "ai.opencode.desktop",
+        "com.google.antigravity",
+        "com.anthropic.claudefordesktop",
+        "com.alipay.dtcoder.ide",
+        "com.xiaomi.mimo.desktop",
+        "com.xiaomi.mimo.desktop-ai",
+        "com.deepseek.dsh",
+    ]
+
+    /// The step for `session`, quiet for `elapsed` seconds.
+    nonisolated static func quietTurnStep(for session: SessionSnapshot, elapsed: TimeInterval) -> QuietTurnStep {
+        quietTurnStep(nativeAppBundleId: session.isNativeAppMode ? session.termBundleId : nil, elapsed: elapsed)
+    }
+
+    /// The step for a card quiet for `elapsed` seconds, run by the native app
+    /// `nativeAppBundleId`, or by a CLI when nil. A CLI card waits out
+    /// `monitoredThinkingTimeout`; a native app's card has its transcript
+    /// read from `nativeTurnReadDelay` on, until its app's timeout.
+    nonisolated static func quietTurnStep(nativeAppBundleId: String?, elapsed: TimeInterval) -> QuietTurnStep {
+        guard let nativeAppBundleId else {
+            return elapsed > monitoredThinkingTimeout ? .settle : .wait
+        }
+        let timeout = quickSettlingAppBundleIds.contains(nativeAppBundleId)
+            ? nativeAppThinkingTimeout
+            : monitoredThinkingTimeout
+        if elapsed > timeout { return .settle }
+        return elapsed >= nativeTurnReadDelay ? .readTurnEnd : .wait
+    }
+
     private func cleanupIdleSessions() {
         // 1. Verify monitored PIDs are still alive (DispatchSource can silently miss exits)
         //    Also kill orphaned processes (ppid <= 1, terminal closed but process survived).
@@ -649,9 +834,6 @@ final class AppState {
         // can leave the UI stuck in bare "thinking" forever after an interrupt. If we've had no
         // follow-up hook activity for a long time and there isn't even a live tool/description,
         // reset that silent processing state back to idle.
-        let monitoredThinkingTimeout: TimeInterval = 300
-        let nativeAppThinkingTimeout: TimeInterval = 30
-        let codexTerminalTurnSettleTime: TimeInterval = 3
         for (key, session) in sessions
             where session.status == .processing
             && session.currentTool == nil
@@ -667,19 +849,14 @@ final class AppState {
                 continue
             }
             guard processMonitor.isWatching(key) else { continue }
-            // Native apps write transcripts synchronously — if the transcript check below
-            // didn't find a stop marker after 30s, the session is almost certainly idle.
-            if session.isNativeAppMode, elapsed > nativeAppThinkingTimeout {
-                sessions[key]?.status = .idle
-                continue
-            }
-            // Before that, the turn's end in its transcript settles it: read
-            // off the main actor, applied when the read lands.
-            if session.isNativeAppMode, elapsed >= codexTerminalTurnSettleTime {
-                checkNativeAppTurnEnded(sessionId: key, session: session, settleTime: codexTerminalTurnSettleTime)
-                continue
-            }
-            if elapsed > monitoredThinkingTimeout {
+            switch Self.quietTurnStep(for: session, elapsed: elapsed) {
+            case .wait:
+                break
+            case .readTurnEnd:
+                // The turn's end in its transcript settles it: read off the
+                // main actor, applied when the read lands.
+                checkNativeAppTurnEnded(sessionId: key, session: session, settleTime: Self.nativeTurnReadDelay)
+            case .settle:
                 sessions[key]?.status = .idle
             }
         }
@@ -844,7 +1021,10 @@ final class AppState {
     /// parent left (`SessionProcessMonitor.isReparentedOrphan`) is SIGTERMed.
     /// Never one running Claude Code's binary as anything but its CLI — a
     /// grep its shell ran, its terminal host or a spare worker its own
-    /// supervisor reaps — however the process came to be watched.
+    /// supervisor reaps — nor TRAE CLI 2.0's shared app-server, Codex's
+    /// app-server daemon or Grok Build 2.0's background service, which run
+    /// conversations from several terminals and outlive the TUI that started
+    /// them, however the process came to be watched.
     nonisolated static func shouldTerminateOrphanedProcess(
         session: SessionSnapshot?,
         pid: pid_t,
@@ -852,6 +1032,15 @@ final class AppState {
         arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
     ) -> Bool {
         if AgentProcessFinder.isClaudeCodeNonCLIProcess(pid, executablePath: executablePath, arguments: arguments) {
+            return false
+        }
+        if AgentProcessFinder.isTraeCliAppServer(pid, executablePath: executablePath, arguments: arguments) {
+            return false
+        }
+        if AgentProcessFinder.isCodexAppServerDaemon(pid, executablePath: executablePath, arguments: arguments) {
+            return false
+        }
+        if AgentProcessFinder.isGrokBackgroundProcess(pid, executablePath: executablePath, arguments: arguments) {
             return false
         }
         guard let session else { return true }
@@ -1027,10 +1216,16 @@ final class AppState {
     /// shows count: the banner marks the cards it takes (#385), and "Only
     /// list Claude Desktop sessions" leaves some out.
     var idleSessionRemovalSelection: IdleSessionRemovalSelection {
+        idleSessionRemovalSelection(desktopOnly: Self.listsOnlyClaudeDesktopSessions())
+    }
+
+    /// `idleSessionRemovalSelection` with "Only list Claude Desktop
+    /// sessions" set to `desktopOnly`.
+    func idleSessionRemovalSelection(desktopOnly: Bool) -> IdleSessionRemovalSelection {
         let blocked = Set(permissionQueue.map { $0.event.sessionId ?? "default" }
             + questionQueue.map { $0.event.sessionId ?? "default" })
         let selection = IdleSessionRemovalPolicy.selection(sessions: sessions, blockedSessionIDs: blocked)
-        guard Self.listsOnlyClaudeDesktopSessions() else { return selection }
+        guard desktopOnly else { return selection }
         let listed = listedSessionIds(desktopOnly: true)
         return IdleSessionRemovalSelection(groups: selection.groups.filter { $0.isSubset(of: listed) })
     }
@@ -1174,6 +1369,14 @@ final class AppState {
             exitingSessions.removeValue(forKey: sessionId)
             return
         }
+        // 1.0.42 took Codex's app-server daemon for the process of every
+        // thread it runs, and a card restored from its sessions file still
+        // names it: the card would watch a process that outlives every TUI,
+        // and tmux routing would look under it for the pane of the TUI that
+        // started it. Its hooks come from the daemon; it looks for its TUI.
+        if sessions[sessionId]?.source == "codex" {
+            unbindCodexAppServerDaemon(sessionId)
+        }
         let currentMonitor = processMonitor.watchedProcess(for: sessionId)
 
         // Primary: use PID from bridge (works for any CLI)
@@ -1201,11 +1404,29 @@ final class AppState {
         // Fallback: scan for matching processes by CWD (source-aware)
         guard let cwd = sessions[sessionId]?.cwd else { return }
         let source = sessions[sessionId]?.source
+        // Hooks from Codex's app-server daemon name no process (`_ppid` 0):
+        // the card's own is its thread's TUI, in the card's folder. A card
+        // whose TUI just quit is ending, and a TUI found now is another's.
+        let fromCodexDaemon = source == "codex" && sessions[sessionId]?.hooksFromAppServerDaemon == true
+        if fromCodexDaemon, exitingSessions[sessionId] != nil { return }
+        // Every hook of a card still without a process asks again, and each
+        // look reads the whole process table: the one under way answers the
+        // hooks that come during it.
+        guard processScansInFlight.insert(sessionId).inserted else { return }
+        let findCodexThreadClients = codexThreadClientFinder
         Task.detached {
-            let pid = AgentProcessFinder.findPidForCwd(cwd, source: source)
+            let tuis = fromCodexDaemon ? findCodexThreadClients(cwd) : []
+            let found = fromCodexDaemon ? nil : AgentProcessFinder.findPidForCwd(cwd, source: source)
             await MainActor.run { [weak self] in
-                guard let self = self, let pid = pid,
-                      self.sessions[sessionId] != nil else { return }
+                guard let self else { return }
+                self.processScansInFlight.remove(sessionId)
+                guard self.sessions[sessionId] != nil else { return }
+                let pid = fromCodexDaemon
+                    ? (self.exitingSessions[sessionId] == nil
+                        ? Self.codexDaemonCardProcess(for: sessionId, among: tuis, sessions: self.sessions)
+                        : nil)
+                    : found
+                guard let pid else { return }
                 guard let discoveredProcess = ProcessTable.liveProcessIdentity(for: pid) else { return }
 
                 let preferredProcess: ProcessIdentity
@@ -1231,6 +1452,78 @@ final class AppState {
                 self.monitorProcess(sessionId: sessionId, process: preferredProcess)
             }
         }
+    }
+
+    /// Clears a card's process when it is Codex's app-server daemon, and
+    /// marks the card's hooks as the daemon's.
+    private func unbindCodexAppServerDaemon(_ sessionId: String) {
+        guard let pid = sessions[sessionId]?.cliPid,
+              Self.shouldUnbindCodexAppServerDaemon(
+                  pid: pid, watchedPid: processMonitor.watchedProcess(for: sessionId)?.pid
+              ) else { return }
+        sessions[sessionId]?.cliPid = nil
+        sessions[sessionId]?.cliStartTime = nil
+        sessions[sessionId]?.hooksFromAppServerDaemon = true
+    }
+
+    /// Whether a Codex card lets its process go as the app-server daemon:
+    /// only once the process's arguments say it is one. A Codex process
+    /// whose arguments can't be read may be the card's own TUI (the orphan
+    /// sweep never signals it all the same). A process the card already
+    /// watches was checked before the watch began.
+    nonisolated static func shouldUnbindCodexAppServerDaemon(
+        pid: pid_t,
+        watchedPid: pid_t?,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> Bool {
+        pid != watchedPid && AgentProcessFinder.isCodexAppServerDaemon(
+            pid, whenArgumentsUnreadable: false, executablePath: executablePath, arguments: arguments
+        )
+    }
+
+    /// The process a card that Codex's app-server daemon feeds is bound to,
+    /// from the `codex` TUIs in its folder (`findCodexThreadClientPids`).
+    /// Its hooks name none, so the folder must leave no doubt: exactly one
+    /// of those TUIs is not another thread's, and no other card of the
+    /// daemon's in that folder is still without its own. A subagent's card
+    /// and its parent's are one family with one TUI: a family member's live
+    /// process is the card's, and no family member is a rival.
+    nonisolated static func codexDaemonCardProcess(
+        for sessionId: String,
+        among tuis: [pid_t],
+        sessions: [String: SessionSnapshot],
+        isLive: (ProcessIdentity) -> Bool = { ProcessTable.isLiveProcess($0) }
+    ) -> pid_t? {
+        guard let cwd = sessions[sessionId]?.cwd else { return nil }
+        func family(_ id: String) -> String {
+            var current = id
+            var seen: Set<String> = [id]
+            while let parent = sessions[current]?.parentSessionId, seen.insert(parent).inserted {
+                current = parent
+            }
+            return current
+        }
+        let own = family(sessionId)
+        var familyProcesses = Set<pid_t>()
+        var taken = Set<pid_t>()
+        var rivalWithout = false
+        for (id, other) in sessions where id != sessionId && other.source == "codex" && !other.isRemote {
+            let live = other.cliPid.flatMap { pid in
+                isLive(ProcessIdentity(pid: pid, startTime: other.cliStartTime)) ? pid : nil
+            }
+            if family(id) == own {
+                if let live { familyProcesses.insert(live) }
+            } else if let live {
+                taken.insert(live)
+            } else if other.hooksFromAppServerDaemon, other.cwd == cwd {
+                rivalWithout = true
+            }
+        }
+        if familyProcesses.count == 1 { return familyProcesses.first }
+        guard familyProcesses.isEmpty, !rivalWithout else { return nil }
+        let free = Set(tuis).subtracting(taken)
+        return free.count == 1 ? free.first : nil
     }
 
     typealias CompletionStyle = CodeIslandCore.CompletionStyle
@@ -1492,7 +1785,7 @@ final class AppState {
         // stay up and remind like any other waiting question.
         dismissedQuestionIds.remove(request.id)
         activeSessionId = sid
-        withAnimation(NotchAnimation.open) {
+        withAnimation(NotchAnimation.panelOpen) {
             surface = .questionCard(sessionId: sid)
         }
     }
@@ -1531,8 +1824,9 @@ final class AppState {
         let nativeAskIsRacing = event.rawJSON["_codeisland_native_ask_racing"] as? Bool == true
         // Marker-enabled OMP explicitly guarantees that its native ask dialog
         // races CodeIsland. Pi and legacy OMP block here, so hiding their card deadlocks.
+        // Step Code runs pi's extension, so its questions race the same way.
         if event.toolName == "AskUserQuestion",
-           (source != "pi" || !nativeAskIsRacing) {
+           ((source != "pi" && source != "stepfun") || !nativeAskIsRacing) {
             return true
         }
         return shouldAutoOpenPendingSurface(
@@ -1607,7 +1901,7 @@ final class AppState {
         }
         // Interactive items first, then the next finished turn, then collapse.
         if showNextPending() || showNextQueuedCompletion() { return }
-        withAnimation(NotchAnimation.close) {
+        withAnimation(NotchAnimation.panelClose) {
             surface = .collapsed
         }
     }
@@ -1772,11 +2066,15 @@ final class AppState {
     }
 
     func handleEvent(_ event: HookEvent) {
-        // Cursor ran both of CodeIsland's hooks for this step: the second copy
-        // is the same prompt or finished turn, not another one to chime for.
-        if let digest = event.rawJSON[CursorHookPayload.digestKey] as? String,
-           cursorHookDeliveries.isRepeat(digest: digest, now: Date()) {
-            return
+        // Cursor ran both of CodeIsland's hooks for this step, or Kiro both of
+        // its for this event: the second copy is the same prompt or finished
+        // turn, not another one to chime for.
+        if let digest = event.rawJSON[CursorHookPayload.digestKey] as? String {
+            let now = Date()
+            let isRepeat = SessionSnapshot.normalizedSupportedSource(event.rawJSON["_source"] as? String) == "kiro"
+                ? kiroHookDeliveries.isRepeat(digest: digest, now: now)
+                : cursorHookDeliveries.isRepeat(digest: digest, now: now)
+            if isRepeat { return }
         }
 
         // Skip events from subagent worktrees — tracked via parent's SubagentStart/Stop
@@ -1818,6 +2116,15 @@ final class AppState {
         // never updated (#288).
         if normalizedEventName == "Notification",
            Self.isAccountNotification(event) {
+            return
+        }
+
+        // Copilot CLI's permission prompt only means one is up from 1.0.111,
+        // and can come after the turn it was in (`CopilotPermissionPrompt`).
+        if normalizedEventName == "Notification",
+           SessionSnapshot.normalizedSupportedSource(source ?? sessions[sessionId]?.source) == "copilot",
+           notificationKind(from: event) == "permission_prompt",
+           !admitsCopilotPermissionPrompt(sessionId: sessionId) {
             return
         }
 
@@ -1950,7 +2257,11 @@ final class AppState {
                 // the main thread moving on.
                 let keepsNextStepWait = sessions[sessionId]?.waitsOnNextStepQuestion == true
                     && (reduction.facts.endedTurnAsking || event.agentId != nil)
-                if !stillHasPermission && !stillHasQuestion, !keepsNextStepWait,
+                // A prompt the agent itself reports (Kimi Code) is answered by
+                // its own PermissionResult or goes with the turn; the agent's
+                // other tool calls run on beside it and say nothing about it.
+                let awaitsReportedPrompt = sessions[sessionId]?.reportedApprovals.isEmpty == false
+                if !stillHasPermission && !stillHasQuestion, !keepsNextStepWait, !awaitsReportedPrompt,
                    sessions[sessionId]?.status == .waitingApproval
                     || sessions[sessionId]?.status == .waitingQuestion {
                     // Only the session's own Stop ends its turn. A subagent's
@@ -2034,10 +2345,12 @@ final class AppState {
         }
 
         // A terminal permission prompt announced by a Notification waits
-        // display-only until the next activity event clears it.
+        // display-only until the next activity event clears it; one the agent
+        // reports with a PermissionRequest of its own (Kimi Code), until its
+        // PermissionResult or the end of the turn.
         let promptAsk = Self.displayOnlyWaitAsk(forHookEvent: event, normalizedEventName: normalizedEventName)
         let promptIsTheOnlySignal = promptAsk != nil
-            && Self.permissionPromptIsTheOnlySignal(source: sessions[sessionId]?.source)
+            && Self.promptIsTheOnlySignal(event, source: sessions[sessionId]?.source)
         noteDisplayOnlyWait(
             sessionId: sessionId,
             was: displayOnlyWaitBefore,
@@ -2045,7 +2358,8 @@ final class AppState {
             announce: promptIsTheOnlySignal
         )
         // Nothing else will ring for it: no PermissionRequest of its own
-        // follows to be queued, so the prompt rings as the request it is.
+        // follows to be queued, or the one that reported it rang nothing, so
+        // the prompt rings as the request it is.
         if promptIsTheOnlySignal,
            displayOnlyWaitBefore != .approval,
            displayOnlyWaitKind(forSession: sessionId) == .approval {
@@ -2701,7 +3015,7 @@ final class AppState {
             showNextPending()
         } else {
             if case .approvalCard = surface {
-                withAnimation(NotchAnimation.close) {
+                withAnimation(NotchAnimation.panelClose) {
                     surface = .collapsed
                 }
             }
@@ -2758,7 +3072,7 @@ final class AppState {
         if firstOfBurst {
             activeSessionId = sessionId
             if Self.autoExpandOnQuestion(), shouldAutoOpenPendingSurface(for: sessionId) {
-                withAnimation(NotchAnimation.open) {
+                withAnimation(NotchAnimation.panelOpen) {
                     surface = .questionCard(sessionId: sessionId)
                 }
             }
@@ -2898,7 +3212,7 @@ final class AppState {
         if firstOfBurst {
             activeSessionId = sessionId
             if Self.autoExpandOnQuestion(), shouldAutoOpenQuestionSurface(for: event) {
-                withAnimation(NotchAnimation.open) {
+                withAnimation(NotchAnimation.panelOpen) {
                     surface = .questionCard(sessionId: sessionId)
                 }
             }
@@ -3127,10 +3441,11 @@ final class AppState {
         // and OpenCode, whose multi-select answers are `string[]` (v1) or a
         // multiselect form field (v2) — a ", "-joined display string can't be
         // split back when a label itself contains ", " (#332). MiMo Code runs
-        // the same plugin against OpenCode 1.x's question API.
+        // the same plugin against OpenCode 1.x's question API, and Step Code
+        // pi's extension.
         let detailsSource = SessionSnapshot.normalizedSupportedSource(event.rawJSON["_source"] as? String)
         if !answerDetails.isEmpty,
-           (detailsSource == "pi" && event.toolUseId != nil)
+           ((detailsSource == "pi" || detailsSource == "stepfun") && event.toolUseId != nil)
             || detailsSource == "opencode" || detailsSource == "mimo" {
             updatedInput["_codeislandAnswerDetails"] = answerDetails
         }
@@ -3151,7 +3466,7 @@ final class AppState {
         dismissedQuestionIds.insert(questionQueue[index].id)
 
         if case .questionCard = surface {
-            withAnimation(NotchAnimation.close) {
+            withAnimation(NotchAnimation.panelClose) {
                 surface = .collapsed
             }
         }
@@ -3572,6 +3887,8 @@ final class AppState {
             snapshot.herdrBinaryPath = p.herdrBinaryPath
             snapshot.claudeDesktopSessionId = p.claudeDesktopSessionId
             snapshot.hermesChatElsewhere = p.hermesChatElsewhere ?? false
+            snapshot.cliInAppTerminal = p.cliInAppTerminal ?? false
+            snapshot.hooksFromAppServerDaemon = p.hooksFromAppServerDaemon ?? false
             snapshot.parentSessionId = p.parentSessionId
             snapshot.lastActivity = p.lastActivity
             snapshot.transcriptPath = p.transcriptPath
@@ -3957,7 +4274,15 @@ final class AppState {
             session.lastActivity = info.modifiedAt
             mutated = true
         }
-        if let bundleId = info.termBundleId,
+        if info.source == "cline" {
+            // Cline's session store, not its hooks, says whether a session
+            // is its desktop app's, however old the read (ClineDesktop).
+            let bundleId = ClineDesktop.termBundle(afterRecord: info.termBundleId, current: session.termBundleId)
+            if session.termBundleId != bundleId {
+                session.termBundleId = bundleId
+                mutated = true
+            }
+        } else if let bundleId = info.termBundleId,
            (canApplyStatus || session.termBundleId == nil),
            session.termBundleId != bundleId {
             session.termBundleId = bundleId

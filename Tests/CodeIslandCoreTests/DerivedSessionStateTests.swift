@@ -31,7 +31,7 @@ final class DerivedSessionStateTests: XCTestCase {
         XCTAssertEqual(SessionSnapshot.normalizedSupportedSource("workbody"), "workbuddy")
         XCTAssertEqual(SessionSnapshot.normalizedSupportedSource("work-body"), "workbuddy")
         XCTAssertEqual(SessionSnapshot.normalizedSupportedSource("hermes-agents"), "hermes")
-        XCTAssertEqual(SessionSnapshot.normalizedSupportedSource("anti-gravity"), "antigravity")
+        XCTAssertEqual(SessionSnapshot.normalizedSupportedSource("anti-gravity"), "google-antigravity")
     }
 
     func testNormalizesCocoSnakeCaseEvents() {
@@ -43,6 +43,11 @@ final class DerivedSessionStateTests: XCTestCase {
     func testNormalizesClineTaskTerminalEvents() {
         XCTAssertEqual(EventNormalizer.normalize("TaskComplete"), "TaskRoundComplete")
         XCTAssertEqual(EventNormalizer.normalize("TaskCancel"), "TaskRoundComplete")
+        XCTAssertEqual(EventNormalizer.normalize("TaskError"), "TaskRoundComplete")
+        XCTAssertEqual(EventNormalizer.normalize("SessionShutdown"), "TaskRoundComplete")
+        // A run starting is a turn, not a new session.
+        XCTAssertEqual(EventNormalizer.normalize("TaskStart"), "UserPromptSubmit")
+        XCTAssertEqual(EventNormalizer.normalize("TaskResume"), "UserPromptSubmit")
     }
 
     func testNormalizesCopilotAgentStopAsATurnEnd() throws {

@@ -32,7 +32,6 @@ public struct SessionSnapshot: Equatable, Sendable {
         // MiMo Code (Xiaomi's OpenCode 1.x fork) and the Xiaomi MiMo desktop
         // app, which runs MiMo Code as its engine — one plugin feeds both.
         "mimo",
-        "antigravity",
         "google-antigravity",
         "workbuddy",
         "hermes",
@@ -90,7 +89,6 @@ public struct SessionSnapshot: Equatable, Sendable {
         "codebuddy",
         "codybuddycn",
         "stepfun",
-        "antigravity",
         "google-antigravity",
     ]
 
@@ -152,6 +150,13 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var waitsOnNextStepQuestion: Bool {
         status == .waitingQuestion && nextStepQuestion != nil
     }
+    /// Approval prompts the agent put to the user in its own terminal and
+    /// only reported (Kimi Code's PermissionRequest,
+    /// `DisplayOnlyWait.reportsPrompt`), oldest first. The session waits on
+    /// them, display-only, until each one's PermissionResult or the end of
+    /// the turn; the agent's other tool calls run on beside them. Transient,
+    /// never persisted.
+    public var reportedApprovals: [DisplayOnlyWait.ReportedApproval] = []
     /// Recent chat messages (max 3) for preview
     public var recentMessages: [ChatMessage] = []
     // Terminal info for window activation
@@ -168,6 +173,13 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var tmuxClientTty: String?   // tmux client TTY for real terminal detection
     public var tmuxEnv: String?         // raw TMUX env var (socket info for non-default tmux server)
     public var termBundleId: String?    // __CFBundleIdentifier for precise terminal ID
+    /// A CLI run in the integrated terminal of the app `termBundleId` names,
+    /// whose own agent reports the same source: Qoder CN's CLI and IDE both
+    /// fire the ~/.qoder-cn hooks. The bridge tells them apart by the hook's
+    /// ancestry (`CLIProcessResolver.isCLIInAppTerminal`) and says so under
+    /// `cliInAppTerminalKey`.
+    public var cliInAppTerminal = false
+    public static let cliInAppTerminalKey = "_cli_in_app_terminal"
     public var cmuxSurfaceId: String?   // cmux surface UUID (from CMUX_SURFACE_ID env var)
     public var cmuxWorkspaceId: String? // cmux workspace UUID (from CMUX_WORKSPACE_ID env var)
     public var zellijPaneId: String?    // Zellij pane id (numeric string) from ZELLIJ_PANE_ID env var
@@ -202,6 +214,14 @@ public struct SessionSnapshot: Equatable, Sendable {
     /// `_ppid`). It names no process on this Mac, so it is never `cliPid`:
     /// only compared with other hooks from that host (`processId(onHost:)`).
     public var remotePid: pid_t?
+    /// The session's hooks come from Codex's app-server daemon
+    /// (`CLIProcessResolver.isCodexAppServerDaemon`), which the bridge
+    /// leaves untracked and marks with `appServerDaemonKey`. The terminal
+    /// fields those hooks carry are the daemon's environment, inherited from
+    /// the terminal that started it: their tmux pane is no place of this
+    /// session's (`CodexTmuxRouting`).
+    public var hooksFromAppServerDaemon = false
+    public static let appServerDaemonKey = "_app_server_daemon"
     /// UI harness (T3 Code, …) that spawned the CLI, found by walking the
     /// ancestry of `cliPid`. Resolved off the main actor and re-read rather
     /// than persisted: the harness may have restarted between runs. (#321)
@@ -213,7 +233,8 @@ public struct SessionSnapshot: Equatable, Sendable {
     /// until the next prompt. Set when AppState announces the turn's
     /// completion (`AttentionDecision.completion`). Transient.
     public var lastTurnFailed: Bool = false
-    /// Cline-specific: true after TaskComplete/TaskCancel until the next TaskStart/TaskResume.
+    /// Cline-specific: true after a task round ends (TaskComplete, TaskCancel, TaskError,
+    /// SessionShutdown) until the next TaskStart/TaskResume or prompt.
     /// Cline runs hooks asynchronously (background bridge), so events from prior tools can
     /// arrive after a TaskCancel and revive the session. This flag drops those stale events.
     public var taskRoundEnded: Bool = false
@@ -347,18 +368,22 @@ public struct SessionSnapshot: Equatable, Sendable {
 
         let aliases: [String: String] = [
             "factory": "droid",
-            "ag": "antigravity",
-            "anti-gravity": "antigravity",
-            "anti gravity": "antigravity",
-            // Google Antigravity (Gemini-based IDE/CLI). A SEPARATE product from
-            // the "antigravity" Claude-Code fork above — it reads
-            // ~/.gemini/config/hooks.json, not .antigravity/settings.json. Keep
-            // the "ag"/"anti-gravity" aliases pointed at the fork; only these
-            // explicit google-prefixed / -ide variants resolve here (#215).
+            // Google Antigravity: the app, Antigravity IDE (the editor, renamed
+            // by Antigravity 2.0 on 2026-05-19) and the agy CLI, which all read
+            // ~/.gemini/config/hooks.json (#215). "antigravity" used to be a
+            // source of its own, taken for a Claude Code fork reading
+            // ~/.antigravity/settings.json — a file no Antigravity reads. Its
+            // spellings now name Google's.
+            "antigravity": "google-antigravity",
+            "ag": "google-antigravity",
+            "anti-gravity": "google-antigravity",
+            "anti gravity": "google-antigravity",
             "googleantigravity": "google-antigravity",
             "google antigravity": "google-antigravity",
             "google-anti-gravity": "google-antigravity",
             "antigravity-ide": "google-antigravity",
+            "antigravity ide": "google-antigravity",
+            "agy-ide": "google-antigravity",
             "antigravity-cli": "google-antigravity",
             "agy": "google-antigravity",
             "work-buddy": "workbuddy",
@@ -373,12 +398,24 @@ public struct SessionSnapshot: Equatable, Sendable {
             "grokcli": "grok",
             "grok-build": "grok",
             "grok build": "grok",
+            // Cursor's desktop app became Grok Build's app (2026-11-30, the
+            // "Agents Window"). Its bundle id and ~/.cursor/hooks.json did not
+            // change, so it stays the `cursor` source; these spellings must
+            // not reach the `grok` prefix rule below, which is the CLI.
+            "grok-build-app": "cursor",
+            "grok build app": "cursor",
+            "grokbuildapp": "cursor",
+            "grok build (cursor)": "cursor",
+            "agents-window": "cursor",
+            "agents window": "cursor",
             // OpenClaw (openclaw.ai) — personal-assistant Gateway daemon,
-            // formerly branded Clawdbot. Keep the old name as an alias so
-            // events from a not-yet-renamed install land on the same source.
+            // branded Clawdbot and then Moltbot before. Keep the old names as
+            // aliases so events from a not-yet-renamed install land on the
+            // same source.
             "open-claw": "openclaw",
             "open claw": "openclaw",
             "clawdbot": "openclaw",
+            "moltbot": "openclaw",
             "qwen-code": "qwen",
             "qwencode": "qwen",
             "cursor-agent": "cursor-cli",
@@ -397,6 +434,12 @@ public struct SessionSnapshot: Equatable, Sendable {
             "dtcoder-cli": "aiwork-cli",
             "dtcodercli": "aiwork-cli",
             "aiworkcli": "aiwork-cli",
+            // The default distribution's command and its DTCoder link, and the
+            // TUI's (install-aiwork.sh).
+            "aiworkcn": "aiwork-cli",
+            "dtcodercn": "aiwork-cli",
+            "aiwork-tui": "aiwork-cli",
+            "dtcoder-tui": "aiwork-cli",
             "qodercn": "qoder-cli",
             // QoderWork — Qoder's standalone desktop assistant app (not the
             // IDE); own hooks file at ~/.qoderwork/settings.json (#249).
@@ -412,10 +455,21 @@ public struct SessionSnapshot: Equatable, Sendable {
             "kimi_code_cli": "kimi",
             "kiro-cli": "kiro",
             "kirocli": "kiro",
+            // CodeBuddy CN (`CodeBuddy CN.app`). The source key keeps the
+            // original misspelling; the product's own spellings resolve to it.
             "codebuddycn": "codybuddycn",
             "codybuddy-cn": "codybuddycn",
+            "codebuddy-cn": "codybuddycn",
+            "codebuddy_cn": "codybuddycn",
+            "codebuddy cn": "codybuddycn",
             "step-fun": "stepfun",
             "step fun": "stepfun",
+            // Step Code (stepfun-ai/Step-Code), StepFun's coding agent: its
+            // sessions keep the `stepfun` source. Not a bare "step".
+            "stepcode": "stepfun",
+            "step-code": "stepfun",
+            "step_code": "stepfun",
+            "step code": "stepfun",
             "trae-cn": "traecn",
             "trae_cn": "traecn",
             "trae cn": "traecn",
@@ -425,7 +479,7 @@ public struct SessionSnapshot: Equatable, Sendable {
             "oh my pi": "pi",
             "z-code": "zcode",
             "z code": "zcode",
-            // MiniMax Code CLI — the executable is `mcode` (npm @minimax-ai/code)
+            // MiniMax Code — the executable is `mcode` (npm @minimax-ai/code)
             // and the Node runtime renames the process title to `minimax-code`,
             // so both spellings (and the product name) normalize onto `minimax`.
             "mcode": "minimax",
@@ -454,11 +508,8 @@ public struct SessionSnapshot: Equatable, Sendable {
         let dynamicSupportedSources = supportedSources.union(loadCustomSources())
 
         if dynamicSupportedSources.contains(canonical) { return canonical }
-        // Match Google Antigravity variants BEFORE the bare "antigravity" prefix
-        // clause below, so a "google-antigravity-*" sub-brand never falls through
-        // to the Claude-fork source.
-        if canonical.hasPrefix("google-antigravity") || canonical.hasPrefix("googleantigravity") { return "google-antigravity" }
-        if canonical.hasPrefix("antigravity") { return "antigravity" }
+        if canonical.hasPrefix("google-antigravity") || canonical.hasPrefix("googleantigravity")
+            || canonical.hasPrefix("antigravity") { return "google-antigravity" }
         if canonical.hasPrefix("workbuddy") { return "workbuddy" }
         if canonical.hasPrefix("hermes") { return "hermes" }
         if canonical.hasPrefix("grok") { return "grok" }
@@ -560,7 +611,7 @@ public struct SessionSnapshot: Equatable, Sendable {
     static let agentMetadataDirNames: Set<String> = [
         ".claude", ".cursor", ".codex", ".gemini", ".qoder", ".qoder-cn", ".qoderwork",
         ".trae", ".trae-cn", ".kiro", ".copilot", ".factory", ".codebuddy",
-        ".codybuddycn", ".stepfun", ".workbuddy", ".hermes", ".kimi", ".kimi-code",
+        ".codybuddycn", ".codebuddycn", ".stepfun", ".stepcode", ".workbuddy", ".workbuddy-ai", ".hermes", ".kimi", ".kimi-code",
         ".grok", ".pi", ".omp", ".qwen", ".zcode", ".openclaw", ".codeisland",
     ]
 
@@ -784,25 +835,36 @@ public struct SessionSnapshot: Equatable, Sendable {
         case "claude": return "Claude"
         case "codex": return "Codex"
         case "gemini": return "Gemini"
-        case "cursor": return "Cursor"
+        // Cursor's app is Grok Build's app since 2026-11-30; both names stay
+        // visible while installs carry either. Cursor's CLI still ships as
+        // Cursor CLI.
+        case "cursor": return "Grok Build (Cursor)"
         case "cursor-cli": return "Cursor CLI"
-        case "trae": return "Trae"
-        case "traecn": return "Trae CN"
-        case "traecli": return "Traecli"
+        case "trae": return "TRAE"
+        case "traecn": return "TRAE CN"
+        case "traecli": return "TRAE CLI"
         case "qoder": return termBundleId == "com.qoder.ide" ? "Qoder IDE" : "Qoder"
-        case "qoder-cli": return "Qoder CLI"
+        // Qoder CN's desktop app and IDE report the CLI's source, as their
+        // hooks share its ~/.qoder-cn root; the bundle id says which it is,
+        // unless it is the CLI run in the app's terminal.
+        case "qoder-cli":
+            guard isNativeAppMode else { return "Qoder CLI" }
+            switch termBundleId {
+            case "com.aliyun.lingma.ide": return "Qoder CN IDE"
+            case "com.qodercn.app": return "Qoder CN"
+            default: return "Qoder CLI"
+            }
         case "qoderwork": return "QoderWork"
         case "droid": return "Factory"
         case "codebuddy": return "CodeBuddy"
-        case "codybuddycn": return "CodyBuddyCN"
-        case "stepfun": return "StepFun"
+        case "codybuddycn": return "CodeBuddy CN"
+        case "stepfun": return "Step Code"
         case "opencode": return "OpenCode"
         case "mimo": return "MiMo"
-        case "antigravity": return "AntiGravity"
         case "google-antigravity": return "Google Antigravity"
-        case "workbuddy": return "WorkBuddy"
+        case "workbuddy": return termBundleId == "com.workbuddy.workbuddy-ai" ? "WorkBuddy AI" : "WorkBuddy"
         case "hermes": return "Hermes"
-        case "grok": return "Grok CLI"
+        case "grok": return "Grok Build CLI"
         case "openclaw": return "OpenClaw"
         case "qwen": return "Qwen Code"
         case "kimi": return "Kimi Code CLI"
@@ -812,7 +874,7 @@ public struct SessionSnapshot: Equatable, Sendable {
         case "zcode": return "ZCode"
         case "aiwork": return "AiWork"
         case "aiwork-cli": return "AiWork CLI"
-        case "minimax": return "MiniMax Code CLI"
+        case "minimax": return "MiniMax Code"
         default:
             if let customName = Self.loadCustomSourceNames()[source] {
                 return customName
@@ -826,9 +888,10 @@ public struct SessionSnapshot: Equatable, Sendable {
 
     /// True when the session runs inside a native app in APP mode (Cursor agent, Codex APP, etc.)
     /// — the app IS the agent, not just a terminal hosting a CLI.
-    /// Requires both bundle ID AND source to match (Claude CLI in Cursor terminal ≠ native app mode).
+    /// Requires both bundle ID AND source to match (Claude CLI in Cursor terminal ≠ native app mode),
+    /// and not a CLI the bridge saw run in the app's terminal (`cliInAppTerminal`).
     public var isNativeAppMode: Bool {
-        guard let bid = termBundleId else { return false }
+        guard let bid = termBundleId, !cliInAppTerminal else { return false }
         guard let expectedSource = Self.appBundleSources[bid] else { return false }
         return source == expectedSource
     }
@@ -860,21 +923,54 @@ public struct SessionSnapshot: Equatable, Sendable {
 
     /// Bundle IDs of native apps (not terminals)
     private static let appBundleNames: [String: String] = [
-        "com.todesktop.230313mzl4w4u92": "Cursor",
-        "com.trae.app": "Trae",
-        "cn.trae.app": "Trae CN",
+        // Cursor's app installs as Grok Build.app since 2026-11-30 (same
+        // bundle id). The badge names the app; "Grok Build" fits it.
+        "com.todesktop.230313mzl4w4u92": "Grok Build",
+        "com.trae.app": "TRAE",
+        "cn.trae.app": "TRAE CN",
         "com.qoder.ide": "Qoder IDE",
         "com.qoder.app": "Qoder",
         // Qoder 国行 desktop is a separate install (`Qoder CN.app`) with its
         // own bundle id; its hooks live under ~/.qoder-cn.
         "com.qodercn.app": "Qoder CN",
+        // Qoder CN IDE (`Qoder CN IDE.app`, main binary `Qoder CN`, 1.42.2).
+        "com.aliyun.lingma.ide": "Qoder CN IDE",
+        // QoderWork (`QoderWork.app`, 0.9.18 Info.plist).
+        "com.qoder.work": "QoderWork",
+        // Factory App: ai.factory.desktop, earlier builds com.electron.factory
+        // (the Homebrew factory cask's zap list, 1.25.0). com.factory.app,
+        // which nothing has used, stays for any session saved with it.
+        "ai.factory.desktop": "Factory",
+        "com.electron.factory": "Factory",
         "com.factory.app": "Factory",
         "com.tencent.codebuddy": "CodeBuddy",
-        "com.tencent.codebuddy.cn": "CodyBuddyCN",
-        "com.stepfun.app": "StepFun",
-        "com.openai.codex": "Codex",
+        // CodeBuddy CN (`CodeBuddy CN.app`, 4.12.4 Info.plist); the old id
+        // this map first guessed stays as an alias.
+        "com.tencent.codebuddycn": "CodeBuddy CN",
+        "com.tencent.codebuddy.cn": "CodeBuddy CN",
+        // Step Code's desktop app (`StepCode.app`, 1.0.2 Info.plist); the id
+        // the old "StepFun" entry guessed stays as an alias.
+        "com.stepfun.stepcode": "Step Code",
+        "com.stepfun.app": "Step Code",
+        // Codex's desktop app has been the ChatGPT app since 2026-07-09, still
+        // com.openai.codex. The ChatGPT app before it is now ChatGPT Classic
+        // (com.openai.chat), which runs no Codex and stays unmapped.
+        "com.openai.codex": "ChatGPT",
         "ai.opencode.desktop": "OpenCode",
+        // OpenCode's Beta and Dev channels install beside the stable app,
+        // each with a bundle id of its own.
+        "ai.opencode.desktop.beta": "OpenCode Beta",
+        "ai.opencode.desktop.dev": "OpenCode Dev",
+        // WorkBuddy (workbuddy.cn) and WorkBuddy AI (workbuddy.ai) are separate
+        // installs (5.11 Info.plist); the last id here was this map's first
+        // guess, kept as an alias.
+        "com.tencent.workbuddy.mac": "WorkBuddy",
+        "com.workbuddy.workbuddy-ai": "WorkBuddy AI",
+        "com.workbuddy.workbuddy": "WorkBuddy",
+        // Antigravity 2.0 gave com.google.antigravity to its new agent app and
+        // moved the editor to Antigravity IDE.app.
         "com.google.antigravity": "Antigravity",
+        "com.google.antigravity-ide": "Antigravity IDE",
         // Claude Code Desktop (#211): local Code-tab sessions run the same engine
         // and fire the same ~/.claude/settings.json hooks as the CLI.
         "com.anthropic.claudefordesktop": "Claude",
@@ -887,6 +983,34 @@ public struct SessionSnapshot: Equatable, Sendable {
         // separate installs with their own bundle ids.
         "com.xiaomi.mimo.desktop": "Xiaomi MiMo",
         "com.xiaomi.mimo.desktop-ai": "Xiaomi MiMo AI",
+        // Qwen Code Desktop (packages/desktop/src-tauri/tauri.conf.json).
+        "com.alibaba.qwen-code": "Qwen Code Desktop",
+        // Hermes's desktop apps: the full app, the remote-only Hermes Light
+        // and Hermes Agent, which ships the agent inside it, and the Canary
+        // build of each, which installs beside it (product-identity.cjs: the
+        // id takes "-canary", the name " Canary").
+        "com.nousresearch.hermes": "Hermes",
+        "com.nousresearch.hermes-light": "Hermes Light",
+        "com.nousresearch.hermes-bundled": "Hermes Agent",
+        "com.nousresearch.hermes-canary": "Hermes Canary",
+        "com.nousresearch.hermes-light-canary": "Hermes Light Canary",
+        "com.nousresearch.hermes-bundled-canary": "Hermes Agent Canary",
+        // OpenClaw's macOS app, which can run the Gateway that loads the
+        // CodeIsland plugin; the plugin passes its __CFBundleIdentifier on.
+        "ai.openclaw.mac": "OpenClaw",
+        // Kimi Code's desktop app and its Preview and Canary channels
+        // (apps/desktop/electron-builder.config.cjs).
+        "com.kimi.code.desktop": "Kimi Code",
+        "com.kimi.code.desktop.preview": "Kimi Code Preview",
+        "com.kimi.code.desktop.canary": "Kimi Code Canary",
+        // ZCode and the Preview build that installs beside it (zai-org/ZCode
+        // packages/desktop/scripts/desktop-product-identity.mjs).
+        "dev.zcode.app": "ZCode",
+        "dev.zcode.app.preview": "ZCode Preview",
+        // Cline's desktop app. A card has its id only when Cline's session
+        // store names the session the app's: its hooks carry the Hub's
+        // (ClineDesktop).
+        ClineDesktop.bundleId: "Cline",
     ]
 
     /// Maps native app bundle IDs to their expected source identifier.
@@ -903,15 +1027,34 @@ public struct SessionSnapshot: Equatable, Sendable {
         // Qoder CN desktop hooks share the `qoder-cli` source with the
         // `qoderclicn` CLI (#289), matching their ~/.qoder-cn config root.
         "com.qodercn.app": "qoder-cli",
+        // Qoder CN IDE: its hooks are the ~/.qoder-cn ones too (product.json
+        // `dataFolderName` .qoder-cn).
+        "com.aliyun.lingma.ide": "qoder-cli",
+        "com.qoder.work": "qoderwork",
+        "ai.factory.desktop": "droid",
+        "com.electron.factory": "droid",
         "com.factory.app": "droid",
         "com.tencent.codebuddy": "codebuddy",
+        // CodeBuddy CN's agent fires the same ~/.codebuddy hooks as CodeBuddy;
+        // the bridge names its events by this bundle (CLIProcessResolver.editionOverride).
+        "com.tencent.codebuddycn": "codybuddycn",
         "com.tencent.codebuddy.cn": "codybuddycn",
         "com.stepfun.app": "stepfun",
+        "com.stepfun.stepcode": "stepfun",
         "com.openai.codex": "codex",
         "ai.opencode.desktop": "opencode",
-        // Google Antigravity IDE — its integrated terminal launches the agy CLI,
-        // whose hooks report --source google-antigravity (#215).
+        "ai.opencode.desktop.beta": "opencode",
+        "ai.opencode.desktop.dev": "opencode",
+        // Both WorkBuddy editions run the agent in the app and report `workbuddy`.
+        "com.tencent.workbuddy.mac": "workbuddy",
+        "com.workbuddy.workbuddy-ai": "workbuddy",
+        "com.workbuddy.workbuddy": "workbuddy",
+        // Google Antigravity (#215): since Antigravity 2.0 com.google.antigravity
+        // is the agent app and com.google.antigravity-ide the editor, whose
+        // integrated terminal runs the agy CLI. All of them report
+        // --source google-antigravity.
         "com.google.antigravity": "google-antigravity",
+        "com.google.antigravity-ide": "google-antigravity",
         // Claude Code Desktop (#211) — hook subprocesses inherit the app's
         // __CFBundleIdentifier, so desktop Code sessions arrive tagged with it.
         "com.anthropic.claudefordesktop": "claude",
@@ -925,6 +1068,30 @@ public struct SessionSnapshot: Equatable, Sendable {
         // TerminalActivator also takes a `dsh` session that names no terminal
         // for the app (isDeepSeekHarnessDesktopSession).
         "com.deepseek.dsh": "dsh",
+        "ai.openclaw.mac": "openclaw",
+        // Hermes desktop runs the agent as its child, so its hooks carry the
+        // app's __CFBundleIdentifier.
+        "com.nousresearch.hermes": "hermes",
+        "com.nousresearch.hermes-light": "hermes",
+        "com.nousresearch.hermes-bundled": "hermes",
+        "com.nousresearch.hermes-canary": "hermes",
+        "com.nousresearch.hermes-light-canary": "hermes",
+        "com.nousresearch.hermes-bundled-canary": "hermes",
+        // Qwen Code Desktop runs Qwen Code as its child, whose hooks carry
+        // the app's __CFBundleIdentifier.
+        "com.alibaba.qwen-code": "qwen",
+        // Kimi Code Desktop runs the agent itself and reads the same
+        // ~/.kimi-code/config.toml hooks, which inherit its bundle id.
+        "com.kimi.code.desktop": "kimi",
+        "com.kimi.code.desktop.preview": "kimi",
+        "com.kimi.code.desktop.canary": "kimi",
+        // ZCode runs its agent inside the app, so its hooks carry the app's
+        // __CFBundleIdentifier.
+        "dev.zcode.app": "zcode",
+        "dev.zcode.app.preview": "zcode",
+        // Cline's desktop app, put on a card by its session's record, not by
+        // its hooks (ClineDesktop).
+        ClineDesktop.bundleId: "cline",
     ]
 
     /// Source id for the native app that owns `bundleId`, if any.
@@ -1024,8 +1191,8 @@ public struct SessionSnapshot: Equatable, Sendable {
             if lower == "so.stencil.tern" { return "Tern" }
             // IDE integrated terminals
             if lower.contains("vscode") || lower.contains("vscodium") { return "VS Code" }
-            if lower == "com.trae.app" { return "Trae" }
-            if lower == "cn.trae.app" { return "Trae CN" }
+            if lower == "com.trae.app" { return "TRAE" }
+            if lower == "cn.trae.app" { return "TRAE CN" }
             if lower.contains("windsurf") { return "Windsurf" }
             if lower.contains("jetbrains") {
                 if lower.contains("intellij") { return "IDEA" }
@@ -1311,9 +1478,9 @@ private func applyHookEvent(
 
     // Cline ships hooks via shell scripts that spawn the bridge in the background,
     // so events for the same session can arrive out of order. Once a task round
-    // ends (TaskComplete/TaskCancel), drop any in-flight tool events that race in
+    // ends (TaskRoundComplete), drop any in-flight tool events that race in
     // afterwards — they would otherwise revive the session into .processing/.running.
-    // The next TaskStart (SessionStart) or TaskResume (UserPromptSubmit) clears the flag.
+    // The next TaskStart, TaskResume or prompt (all UserPromptSubmit) clears the flag.
     if sessions[sessionId]?.source == "cline",
        sessions[sessionId]?.taskRoundEnded == true,
        eventName != "SessionStart",
@@ -1405,6 +1572,12 @@ private func applyHookEvent(
         default:
             break
         }
+    }
+
+    // A prompt goes with the turn that put it: one the agent reported and
+    // never heard answered is over once that turn ends or a new one starts.
+    if eventName == "UserPromptSubmit" || eventName == "Stop" || eventName == "Interrupt" {
+        sessions[sessionId]?.reportedApprovals.removeAll()
     }
 
     // Update this session's state
@@ -1562,7 +1735,8 @@ private func applyHookEvent(
             sessions[sessionId]?.status = .processing
         }
     case "TaskRoundComplete":
-        sessions[sessionId]?.interrupted = (event.eventName == "TaskCancel")
+        // Cline's SessionShutdown follows a run the user stopped (with its TaskCancel).
+        sessions[sessionId]?.interrupted = (event.eventName == "TaskCancel" || event.eventName == "SessionShutdown")
         sessions[sessionId]?.status = .processing
         sessions[sessionId]?.currentTool = nil
         sessions[sessionId]?.toolDescription = nil
@@ -1708,7 +1882,10 @@ private func applyHookEvent(
             sessions[sessionId]?.source = source
         }
         if let app = event.rawJSON["_term_app"] as? String, !app.isEmpty { sessions[sessionId]?.termApp = app }
-        if let bundle = event.rawJSON["_term_bundle"] as? String, !bundle.isEmpty { sessions[sessionId]?.termBundleId = bundle }
+        if let bundle = event.rawJSON["_term_bundle"] as? String, !bundle.isEmpty {
+            applyHookTermBundle(bundle, into: &sessions, sessionId: sessionId, event: event)
+        }
+        if event.rawJSON[SessionSnapshot.cliInAppTerminalKey] as? Bool == true { sessions[sessionId]?.cliInAppTerminal = true }
         if let ses = event.rawJSON["_iterm_session"] as? String, !ses.isEmpty { sessions[sessionId]?.itermSessionId = ses }
         if let tty = event.rawJSON["_tty"] as? String, !tty.isEmpty { sessions[sessionId]?.ttyPath = tty }
         if let kitty = event.rawJSON["_kitty_window"] as? String, !kitty.isEmpty { sessions[sessionId]?.kittyWindowId = kitty }
@@ -1754,7 +1931,7 @@ private func applyHookEvent(
             sessions[sessionId]?.claudeDesktopSessionId = hostId
         }
         if let env = event.rawJSON["_env"] as? [String: String] {
-            applyEnvMetadata(into: &sessions, sessionId: sessionId, env: env)
+            applyEnvMetadata(into: &sessions, sessionId: sessionId, env: env, event: event)
         }
         if let remoteHostId = event.rawJSON["_remote_host_id"] as? String, !remoteHostId.isEmpty {
             sessions[sessionId]?.remoteHostId = remoteHostId
@@ -1840,6 +2017,38 @@ private func applyHookEvent(
             sessions[sessionId]?.currentTool = nil
             sessions[sessionId]?.toolDescription = nil
         }
+    case "PermissionRequest" where DisplayOnlyWait.reportsPrompt(event):
+        // A prompt the agent put to the user in its own terminal and only
+        // reports (Kimi Code): the session waits on it, display-only. Every
+        // other PermissionRequest is the island's to answer and is queued by
+        // the app; none of those gets here.
+        let approval = DisplayOnlyWait.ReportedApproval(event: event)
+        sessions[sessionId]?.reportedApprovals.removeAll { $0.id == approval.id }
+        sessions[sessionId]?.reportedApprovals.append(approval)
+        sessions[sessionId]?.status = .waitingApproval
+        sessions[sessionId]?.currentTool = approval.tool
+        sessions[sessionId]?.toolDescription = approval.detail
+    case "PermissionResult" where DisplayOnlyWait.reportsPromptAnswered(event):
+        // The user answered it where it was asked.
+        let answered = DisplayOnlyWait.ReportedApproval(event: event)
+        sessions[sessionId]?.reportedApprovals.removeAll { $0.id == answered.id }
+        if let next = sessions[sessionId]?.reportedApprovals.last {
+            // Another prompt of the turn is still up.
+            sessions[sessionId]?.status = .waitingApproval
+            sessions[sessionId]?.currentTool = next.tool
+            sessions[sessionId]?.toolDescription = next.detail
+        } else if sessions[sessionId]?.status == .waitingApproval {
+            if event.rawJSON["decision"] as? String == "approved" {
+                // The call it let through runs now.
+                sessions[sessionId]?.status = .running
+                sessions[sessionId]?.currentTool = answered.tool
+                sessions[sessionId]?.toolDescription = answered.detail
+            } else {
+                sessions[sessionId]?.status = .processing
+                sessions[sessionId]?.currentTool = nil
+                sessions[sessionId]?.toolDescription = nil
+            }
+        }
     case "Interrupt":
         sessions[sessionId]?.interrupted = true
         sessions[sessionId]?.status = .idle
@@ -1898,14 +2107,33 @@ private func applyHookEvent(
 
 // MARK: - Private Helpers
 
-private func applyEnvMetadata(into sessions: inout [String: SessionSnapshot], sessionId: String, env: [String: String]) {
+/// A hook's bundle id as its card keeps it, by the source the hook names:
+/// a new card's own is set from it only after this (`ClineDesktop`).
+private func applyHookTermBundle(
+    _ bundle: String,
+    into sessions: inout [String: SessionSnapshot],
+    sessionId: String,
+    event: HookEvent
+) {
+    let source = SessionSnapshot.normalizedSupportedSource(event.rawJSON["_source"] as? String)
+        ?? sessions[sessionId]?.source
+    let current = sessions[sessionId]?.termBundleId
+    sessions[sessionId]?.termBundleId = ClineDesktop.termBundle(afterHook: bundle, current: current, source: source)
+}
+
+private func applyEnvMetadata(
+    into sessions: inout [String: SessionSnapshot],
+    sessionId: String,
+    env: [String: String],
+    event: HookEvent
+) {
     if sessions[sessionId]?.termApp == nil,
        let app = env["TERM_PROGRAM"], !app.isEmpty {
         sessions[sessionId]?.termApp = app
     }
     if sessions[sessionId]?.termBundleId == nil,
        let bundle = env["__CFBundleIdentifier"], !bundle.isEmpty {
-        sessions[sessionId]?.termBundleId = bundle
+        applyHookTermBundle(bundle, into: &sessions, sessionId: sessionId, event: event)
     }
     if sessions[sessionId]?.itermSessionId == nil,
        let ses = env["ITERM_SESSION_ID"], !ses.isEmpty {
@@ -2135,12 +2363,22 @@ private func applyRexRoute(
 /// host's is kept apart (`remotePid`), for telling that host's sessions
 /// apart only: as `cliPid` it would have the island watch, probe and, on
 /// orphan cleanup, SIGTERM whatever process has that number here.
+///
+/// A hook Codex's app-server daemon fired names none (`_ppid` 0), and the
+/// card records that its hooks come from the daemon
+/// (`hooksFromAppServerDaemon`). Each later hook from this Mac says again
+/// whether they still do.
 private func applyHookProcessId(
     into sessions: inout [String: SessionSnapshot],
     sessionId: String,
     event: HookEvent,
     fillingOnly: Bool = false
 ) {
+    if !fillingOnly, event.rawJSON["_ppid"] != nil,
+       SubsessionRouter.remoteHostId(in: event.rawJSON) == nil {
+        sessions[sessionId]?.hooksFromAppServerDaemon =
+            event.rawJSON[SessionSnapshot.appServerDaemonKey] as? Bool == true
+    }
     guard let pid = hookProcessId(event) else { return }
     if SubsessionRouter.remoteHostId(in: event.rawJSON) != nil {
         if !fillingOnly || sessions[sessionId]?.remotePid == nil {
@@ -2278,11 +2516,14 @@ public func extractMetadata(into sessions: inout [String: SessionSnapshot], sess
         sessions[sessionId]?.tmuxEnv = tmux
     }
     if let bundle = event.rawJSON["_term_bundle"] as? String, !bundle.isEmpty {
-        sessions[sessionId]?.termBundleId = bundle
+        applyHookTermBundle(bundle, into: &sessions, sessionId: sessionId, event: event)
+    }
+    if event.rawJSON[SessionSnapshot.cliInAppTerminalKey] as? Bool == true {
+        sessions[sessionId]?.cliInAppTerminal = true
     }
     // Fallback: extract terminal/multiplexer info from _env sub-object (direct plugin format)
     if let env = event.rawJSON["_env"] as? [String: String] {
-        applyEnvMetadata(into: &sessions, sessionId: sessionId, env: env)
+        applyEnvMetadata(into: &sessions, sessionId: sessionId, env: env, event: event)
     }
     applyHookProcessId(into: &sessions, sessionId: sessionId, event: event)
     if let source = SessionSnapshot.normalizedSupportedSource(event.rawJSON["_source"] as? String) {

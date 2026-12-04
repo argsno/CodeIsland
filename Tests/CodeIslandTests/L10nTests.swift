@@ -104,6 +104,24 @@ final class L10nTests: XCTestCase {
         }
     }
 
+    func testPanelAnimationsLabelsAreLocalized() {
+        let expected: [String: String] = [
+            "en": "Animate Opening and Closing",
+            "de": "Öffnen und Schließen animieren",
+            "zh": "展开与收起动画",
+            "zh-Hant": "展開與收合動畫",
+            "ja": "開閉アニメーション",
+            "ko": "열기 / 닫기 애니메이션",
+            "tr": "Açılma ve Kapanma Animasyonu",
+        ]
+
+        for (language, title) in expected {
+            L10n.shared.language = language
+            XCTAssertEqual(L10n.shared["panel_animations"], title)
+            XCTAssertFalse(L10n.shared["panel_animations_desc"].isEmpty)
+        }
+    }
+
     func testEffectiveLanguageReturnsTurkishWhenSystemLocaleIsTurkish() {
         L10n.shared.language = "system"
 

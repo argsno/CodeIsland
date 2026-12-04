@@ -107,13 +107,13 @@
 <td align="center" width="16%"><img src="docs/images/mascots/claude.gif" width="48" alt=""><br><sub><b>Claude Code</b></sub></td>
 <td align="center" width="16%"><img src="docs/images/mascots/codex.gif" width="48" alt=""><br><sub><b>Codex</b></sub></td>
 <td align="center" width="16%"><img src="docs/images/mascots/gemini.gif" width="48" alt=""><br><sub><b>Gemini CLI</b></sub></td>
-<td align="center" width="16%"><img src="docs/images/mascots/cursor.gif" width="48" alt=""><br><sub><b>Cursor</b></sub></td>
-<td align="center" width="16%"><img src="docs/images/mascots/grok.gif" width="48" alt=""><br><sub><b>Grok CLI</b></sub></td>
+<td align="center" width="16%"><img src="docs/images/mascots/cursor.gif" width="48" alt=""><br><sub><b>Grok Build (Cursor)</b></sub></td>
+<td align="center" width="16%"><img src="docs/images/mascots/grok.gif" width="48" alt=""><br><sub><b>Grok Build CLI</b></sub></td>
 <td align="center" width="16%"><img src="docs/images/mascots/opencode.gif" width="48" alt=""><br><sub><b>OpenCode</b></sub></td>
 </tr>
 <tr>
 <td align="center"><img src="docs/images/mascots/qoder.gif" width="48" alt=""><br><sub><b>Qoder</b></sub></td>
-<td align="center"><img src="docs/images/mascots/trae.gif" width="48" alt=""><br><sub><b>Trae</b></sub></td>
+<td align="center"><img src="docs/images/mascots/trae.gif" width="48" alt=""><br><sub><b>TRAE</b></sub></td>
 <td align="center"><img src="docs/images/mascots/copilot.gif" width="48" alt=""><br><sub><b>Copilot CLI</b></sub></td>
 <td align="center"><img src="docs/images/mascots/factory.gif" width="48" alt=""><br><sub><b>Factory Droid</b></sub></td>
 <td align="center"><img src="docs/images/mascots/codebuddy.gif" width="48" alt=""><br><sub><b>CodeBuddy</b></sub></td>
@@ -129,9 +129,9 @@
 </tr>
 <tr>
 <td align="center"><img src="docs/images/mascots/kiro.gif" width="48" alt=""><br><sub><b>Kiro CLI</b></sub></td>
-<td align="center"><img src="docs/images/mascots/stepfun.gif" width="48" alt=""><br><sub><b>StepFun</b></sub></td>
+<td align="center"><img src="docs/images/mascots/stepfun.gif" width="48" alt=""><br><sub><b>Step Code</b></sub></td>
 <td align="center"><img src="docs/images/mascots/workbuddy.gif" width="48" alt=""><br><sub><b>WorkBuddy</b></sub></td>
-<td align="center"><img src="Sources/CodeIsland/Resources/cli-icons/minimax.png" width="40" alt=""><br><sub><b>MiniMax Code CLI</b></sub></td>
+<td align="center"><img src="Sources/CodeIsland/Resources/cli-icons/minimax.png" width="40" alt=""><br><sub><b>MiniMax Code</b></sub></td>
 <td align="center"><img src="docs/images/mascots/dsh.gif" width="48" alt=""><br><sub><b>DeepSeek Harness</b></sub></td>
 <td align="center"><img src="docs/images/mascots/aiwork.gif" width="48" alt=""><br><sub><b>AiWork</b></sub></td>
 </tr>
@@ -141,7 +141,7 @@
 </tr>
 </table>
 
-**同样支持：** Trae CN、Trae CLI / Trae CLI Next、Qoder CN、Qoder App、QoderWork 与 Qoder CLI、Cursor CLI、CodeBuddy CN、Claude Desktop（Code 标签页与 [Cowork](#cowork)）、[Gemini 桌面端](#gemini-desktop)、ZCode。其他使用 Claude 风格 hook 的工具，可以在 设置 → Hooks 里添加为**自定义 CLI**。
+**同样支持：** TRAE CN、TRAE CLI（1.0 与 2.0）、Qoder CN 与 Qoder CN IDE、Qoder App、QoderWork 与 Qoder CLI、Cursor CLI、CodeBuddy CN、WorkBuddy AI、Claude Desktop（Code 标签页与 [Cowork](#cowork)）、[Gemini 桌面端](#gemini-desktop)、ZCode。其他使用 Claude 风格 hook 的工具，可以在 设置 → Hooks 里添加为**自定义 CLI**。
 
 **用 kitty 的话：** 要跳到会话所在的标签页，需要 kitty 的远程控制 socket：在 `kitty.conf` 里加上 `allow_remote_control socket-only` 和 `listen_on unix:$TMPDIR/kitty-{kitty_pid}`，然后重启 kitty。没加时点击只会把 kitty 窗口提到前台——GUI 程序自己没有可供 kitty 控制的终端。CodeIsland 只连你自己的 `unix:` socket，不连 TCP 地址。
 
@@ -157,7 +157,7 @@ Pi 上安装 `@juicesharp/rpiv-ask-user-question` 后，它的 `ask_user_questio
 
 **知道它跑在哪：** 运行在 **tmux**、**zellij**、**Herdr** 或 **T3 Code** 里的会话，终端徽标旁会多一个标签，点击跳转会直达对应的面板或线程。
 
-**审批与提问：** hook 会等待决定的工具，都能直接在刘海上批准或回答——Claude Code、Codex、Gemini CLI、Qoder、Qwen Code、Trae CLI Next、ZCode、OpenCode、MiMo Code / Xiaomi MiMo、Pi / Oh My Pi、DeepSeek Harness（需[按下面配置](#deepseek-harness)指向 CodeIsland）等；MiniMax Code CLI 限 mcode 允许 hook 等待的 10 秒内。hook 无法回传决定的工具（Google Antigravity、AiWork）以只读方式显示，审批仍在它们自己的界面里完成。
+**审批与提问：** hook 会等待决定的工具，都能直接在刘海上批准或回答——Claude Code、Codex、Gemini CLI、Qoder、Qwen Code、TRAE CLI 2.0、ZCode、OpenCode、MiMo Code / Xiaomi MiMo、Pi / Oh My Pi、DeepSeek Harness（需[按下面配置](#deepseek-harness)指向 CodeIsland）、Kiro CLI（V3，Kiro CLI 3.4 及以后）等；MiniMax Code 限 mcode 允许 hook 等待的 10 秒内。hook 无法回传决定的工具（Google Antigravity、AiWork）以只读方式显示，审批仍在它们自己的界面里完成。Copilot CLI 的权限提示（Copilot CLI 1.0.111 及以后）也会以只读方式显示在刘海上，需在终端里回答。
 
 <details>
 <summary><b>各集成安装在哪里</b></summary>
@@ -172,22 +172,24 @@ CodeIsland 启动时会自动写入以下配置，配置被改动时会自动修
 | Codex | `~/.codex/hooks.json`，[需要审核一次](#codex) |
 | Gemini CLI | `~/.gemini/settings.json` |
 | Google Antigravity | `~/.gemini/config/hooks.json` |
-| Cursor / Cursor CLI | `~/.cursor/hooks.json` |
-| Grok CLI | `~/.grok/hooks/codeisland.json` |
-| Qoder（IDE 与 Qoder App）/ Qoder CN / QoderWork | `~/.qoder/`、`~/.qoder-cn/`、`~/.qoderwork/` 下的 `settings.json` |
-| Trae / Trae CN | `~/.trae/hooks.json`、`~/.trae-cn/hooks.json`（需在 Trae 里打开全局 Hook） |
-| Trae CLI / Trae CLI Next | `~/.trae/traecli.yaml`、`~/.trae/cli/hooks.json` |
-| Factory、CodeBuddy、StepFun、WorkBuddy、Qwen Code | `~/.<工具>/settings.json` |
+| Grok Build (Cursor) / Cursor CLI | `~/.cursor/hooks.json` |
+| Grok Build CLI | `~/.grok/hooks/codeisland.json` |
+| Qoder（IDE 与 Qoder App）/ Qoder CN（App 与 IDE）/ QoderWork | `~/.qoder/`、`~/.qoder-cn/`、`~/.qoderwork/` 下的 `settings.json` |
+| TRAE / TRAE CN | `~/.trae/hooks.json`、`~/.trae-cn/hooks.json`（需在 TRAE 里打开全局 Hook；若再在 TRAE 里导入 Claude Code 的 Hook，每个事件会到两次） |
+| TRAE CLI 1.0 / 2.0 | `~/.trae/traecli.yaml`、`~/.trae/cli/hooks.json`——2.0 会请你信任一次这些 Hook |
+| Factory（Factory App 与 Droid CLI） | `~/.factory/settings.json`；`~/.factory/hooks.json` 里定义了的事件写在那里 |
+| CodeBuddy、WorkBuddy、WorkBuddy AI、Qwen Code | `~/.<工具>/settings.json`（WorkBuddy AI 为 `~/.workbuddy-ai/`；CodeBuddy CN 用的是 CodeBuddy 的 `~/.codebuddy/`） |
 | Copilot CLI | `~/.copilot/hooks/codeisland.json` |
 | Kimi Code CLI | `~/.kimi-code/config.toml`（旧版为 `~/.kimi/`） |
-| Kiro CLI | `~/.kiro/agents/codeisland.json`，需用 `kiro --agent codeisland` 启动 |
+| Kiro CLI | `~/.kiro/hooks/codeisland.json` 与 `codeisland-approvals.json`（V3）；V2 用 `~/.kiro/agents/codeisland.json`，需用 `kiro-cli --agent codeisland` 启动 |
 | Hermes | `~/.hermes/config.yaml`，[需要批准一次](#hermes) |
 | ZCode | `~/.zcode/cli/config.json` |
-| MiniMax Code CLI | 插件 `~/.minimax/plugins/codeisland/`（支持 `$MINIMAX_DATA_DIR`） |
-| Cline | `~/Documents/Cline/Hooks` |
+| MiniMax Code | 插件 `~/.minimax/plugins/codeisland/`（支持 `$MINIMAX_DATA_DIR`） |
+| Cline（VS Code 扩展、CLI 与桌面应用） | `~/Documents/Cline/Hooks` |
 | OpenCode | 插件 `~/.config/opencode/plugins/codeisland.js` |
 | MiMo Code / Xiaomi MiMo | 插件 `~/.config/mimocode/plugins/codeisland.js`，见[下文](#mimo) |
 | Pi / Oh My Pi | 扩展 `~/.pi/agent/extensions/codeisland.ts` / `~/.omp/agent/extensions/codeisland.ts` |
+| Step Code | Pi 的扩展 `~/.stepcode/agent/extensions/codeisland.ts`（CLI 与桌面端） |
 | OpenClaw | 插件 `~/.openclaw/codeisland-plugin/` |
 | DeepSeek Harness | [dsh-island](https://github.com/cdxiaodong/dsh-island) 插件，需[配置到 CodeIsland](#deepseek-harness) |
 | AiWork | 无需安装，直接读取 AiWork 本机守护进程 |
@@ -235,9 +237,9 @@ companion 源码就在本仓库的 `ios/CodeIslandCompanion` 和 `apple-companio
 
 Codex 不会执行没审核过的 hook。安装后启动 Codex，它会提示 `1 hook needs review before it can run.`，运行 `/hooks`，审核并信任 CodeIsland 的条目即可。审核之前 Codex 会静默忽略这些 hook，不报任何错，看起来就像 CodeIsland 不支持 Codex。Codex 会在 `~/.codex/config.toml` 的 `[hooks.state]` 里为每个已信任的 hook 记录内容哈希，所以 CodeIsland 更新后如果改写了 `~/.codex/hooks.json`，需要再审核一次。
 
-Codex 自动审查（Auto Review）仍由 Codex 处理。某一轮使用自动审查时，CodeIsland 会把它的权限请求交还给 Codex，不代替它批准或拒绝。审查方取自本地 rollout 中该轮的 `turn_context`，因此在 Codex 桌面端权限菜单里的选择同样生效；读不到时再看 `config.toml` 里的 `approvals_reviewer`。设为人工审批的轮次和提问仍在刘海里处理。
+Codex 自动审查（Auto Review）仍由 Codex 处理。某一轮使用自动审查时，CodeIsland 会把它的权限请求交还给 Codex，不代替它批准或拒绝。审查方取自本地 rollout 中该轮的 `turn_context`，因此在 ChatGPT 应用（Codex 的桌面端）权限菜单里的选择同样生效；读不到时再看 `config.toml` 里的 `approvals_reviewer`。设为人工审批的轮次和提问仍在刘海里处理。
 
-Codex 桌面端计划模式的提问走的是它自己的连接，刘海接不进去。想在刘海里回答，需要让桌面端改用 Codex 的本机共享 app-server：给两个应用都设置 `CODEX_APP_SERVER_USE_LOCAL_DAEMON=1`（比如运行 `launchctl setenv CODEX_APP_SERVER_USE_LOCAL_DAEMON 1`，注销前一直有效，`launchctl unsetenv` 可撤销），两边用同一个 `CODEX_HOME`，然后退出并重新打开 Codex 桌面端和 CodeIsland。这是 Codex 桌面端自己的开关，不是公开的设置项，Codex 更新后可能会变。重开之后发起的回合，提问会同时出现在两边，先在哪边回答就以哪边为准。
+ChatGPT 应用（Codex 的桌面端，2026 年 7 月前叫 Codex Desktop）计划模式的提问走的是它自己的连接，刘海接不进去。想在刘海里回答，需要让它改用 Codex 的本机共享 app-server：给两个应用都设置 `CODEX_APP_SERVER_USE_LOCAL_DAEMON=1`（比如运行 `launchctl setenv CODEX_APP_SERVER_USE_LOCAL_DAEMON 1`，注销前一直有效，`launchctl unsetenv` 可撤销），两边用同一个 `CODEX_HOME`，然后退出并重新打开 ChatGPT 和 CodeIsland。这是该应用自己的开关，不是公开的设置项，应用更新后可能会变。重开之后发起的回合，提问会同时出现在两边，先在哪边回答就以哪边为准。
 
 Codex 回合进行中、且没有工具在运行时，收起状态的刘海会显示 Agent 最新的公开输出。隐藏推理、加密内容、工具结果和内部子 Agent 消息永远不会显示。
 
@@ -248,7 +250,7 @@ Codex 回合进行中、且没有工具在运行时，收起状态的刘海会�
 
 <br>
 
-OpenCode 通过一个 JS 插件直连 socket，不需要 bridge 程序。同一个插件文件同时支持 OpenCode 1.x（`server()`）和 OpenCode 2（`setup()`），OpenCode 2 会从 `~/.config/opencode/plugins/` 自动加载它。在 OpenCode 2 的共享后台服务模式下，点击跳转只能定位到终端 App、到不了具体标签页；提问通过该服务的本机 HTTP 接口回答。
+OpenCode 通过一个 JS 插件直连 socket，不需要 bridge 程序。同一个插件文件同时支持 OpenCode 1.x（`server()`）和 OpenCode 2（`setup()`），OpenCode 2 会从 `~/.config/opencode/plugins/` 自动加载它。在 OpenCode 2 的共享后台服务模式下，点击跳转只能定位到终端 App、到不了具体标签页；提问通过该服务的本机 HTTP 接口回答。CodeIsland 启动前就在运行的会话，会从 OpenCode 自己的数据库 `~/.local/share/opencode/opencode.db` 只读找回（1.x 与 2 的表都能读），桌面端的 Beta 与 Dev 版本也能识别。
 
 </details>
 
@@ -270,7 +272,17 @@ MiMo Code 是 OpenCode 1.x 的分支，Xiaomi MiMo 桌面端又以 MiMo Code 作
 
 Hermes 遇到没见过的 hook 会先询问，每个 hook 问一次。下次在终端启动 `hermes` 时，对 CodeIsland 的条目（`codeisland-bridge --source hermes`；SSH 远程主机上是 `codeisland-remote-hook.py` 那些）逐个回答 `y` 即可。没有终端的 Hermes（gateway 服务、桌面 App）无法询问，会直接跳过没批准的 hook，看起来就像 CodeIsland 看不到这些会话。在终端里批准一次即可（批准记录按 Hermes 主目录保存，gateway 和桌面 App 同样生效），或者在 `~/.hermes/config.yaml` 里设置 `hooks_auto_accept: true`。CodeIsland 更新后如果新增了 hook，Hermes 会就新的 hook 再问一次。
 
-Gateway 聊天（Telegram、Discord、Slack、WhatsApp、邮件等，以及 API Server）也会显示卡片，但不弹完成卡片、不响提示音，空闲 10 分钟后移除。会话结束时卡片随之移除：`/new`、退出 `hermes`、关闭桌面端对话，或 gateway 停止。会话标题只读地取自 Hermes 自己的 `state.db`。
+Hermes 桌面 App（Hermes、Hermes Light 或 Hermes Agent）里的对话会标上对应的 App，点击卡片会把该 App 切到前台。Gateway 聊天（Telegram、Discord、Slack、WhatsApp、邮件等，以及 API Server）也会显示卡片，但不弹完成卡片、不响提示音，空闲 10 分钟后移除。会话结束时卡片随之移除：`/new`、退出 `hermes`、关闭桌面端对话，或 gateway 停止。会话标题只读地取自 Hermes 自己的 `state.db`。
+
+</details>
+
+<a name="kimi-code"></a>
+<details>
+<summary><b>Kimi Code</b></summary>
+
+<br>
+
+CodeIsland 把 hook 装在 `~/.kimi-code/config.toml`，旧版 kimi-cli 则装在 `~/.kimi/config.toml`。Kimi Code 还会报告出错失败的回合（卡片标为 ERROR，并播放错误提示音）、用 Esc 中断的回合（结束时不响完成提示音），以及它在终端里弹出的审批：卡片显示会话正在等待审批，审批要在终端里完成，因为 Kimi Code 不接受 hook 给出的答复。CodeIsland 找到 Kimi Code 0.14.0 或更新版本后才会加上这些 hook（审批提示从 0.8.0 起，出错失败的回合任何版本都有），因为更早的版本遇到不认识的 hook 会拒绝加载整个配置。CodeIsland 从 Kimi Code 的安装文件里读取版本号，不会为此运行它。kimi-cli 只装它原本就支持的 hook。
 
 </details>
 
@@ -287,6 +299,8 @@ DeepSeek Harness Desktop 使用 `desktop` profile。先启动一次 Desktop 完�
 ```bash
 dsh plugin --profile desktop add github:cdxiaodong/dsh-island
 ```
+
+`github:` 前缀不能省：插件要从 GitHub 安装，npm 上名为 `dsh-island` 的包是另一个项目。
 
 接着在 `$DSH_HOME/profiles/desktop/cordis.patch.yml`（默认是 `~/.dsh/profiles/desktop/cordis.patch.yml`）追加下面这段，然后重启 DSH：
 
@@ -308,6 +322,8 @@ dsh plugin --profile desktop add github:cdxiaodong/dsh-island
 <summary><b>Google Antigravity</b></summary>
 
 <br>
+
+Antigravity 的应用、Antigravity IDE 和 `agy` CLI 都读取 `~/.gemini/config/hooks.json`，装一次三者都能用。
 
 Antigravity 的 `PreToolUse` hook 只能拒绝工具调用、不能批准，所以刘海对 Antigravity 只做**观察**：显示正在运行的工具，每一次决定都交还给 Antigravity 自己的权限弹窗，你设置的授权和「始终允许」照常生效。
 

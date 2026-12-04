@@ -41,6 +41,20 @@ struct DiscoveredSession {
 /// the reads made for one known session (its model, a native app's finished
 /// turn) and the transcript helpers the families share.
 enum SessionDiscovery {
+    /// Evaluate `transform` at most once per element and return the first non-nil result.
+    ///
+    /// Unlike `sequence.lazy.compactMap(transform).first`, this never calls `transform`
+    /// twice for the winning element (`startIndex` vs. subscript), avoiding a fatal nil
+    /// unwrap trap when non-pure disk or timestamp lookups change between calls.
+    static func firstMatch<S: Sequence, T>(in sequence: S, _ transform: (S.Element) -> T?) -> T? {
+        for element in sequence {
+            if let match = transform(element) {
+                return match
+            }
+        }
+        return nil
+    }
+
     static func readModelForSession(sessionId: String, session: SessionSnapshot) -> String? {
         guard let source = SessionSnapshot.normalizedSupportedSource(session.source) else { return nil }
         let processStart = session.cliStartTime ?? session.cliPid.flatMap { ProcessTable.liveProcessIdentity(for: $0)?.startTime }
@@ -50,7 +64,7 @@ enum SessionDiscovery {
             return ClaudeDiscovery.readModelFromTranscript(sessionId: sessionId, cwd: session.cwd)
         case "qoder", "qoder-cli":
             // ~/.qoder for the international build, ~/.qoder-cn for 国行 (#289).
-            return FlatStoreDiscovery.qoderConfigRoots.lazy.compactMap { root in
+            return firstMatch(in: FlatStoreDiscovery.qoderConfigRoots) { root in
                 readModelFromProjectTranscript(
                     sessionId: sessionId,
                     cwd: session.cwd,
@@ -58,7 +72,7 @@ enum SessionDiscovery {
                     projectEncoder: { $0.claudeProjectDirEncoded() },
                     reader: ClaudeDiscovery.readRecentFromTranscript(path:)
                 )
-            }.first
+            }
 
         case "droid":
             return readModelFromProjectTranscript(
@@ -183,7 +197,6 @@ enum SessionDiscovery {
             // $CODEX_HOME when CodeIsland itself was launched with one; the
             // same path as above otherwise (duplicates are dropped below).
             ("codex", "\(ConfigInstaller.codexHome())/sessions"),
-            ("gemini", "\(home)/.gemini/tmp"),
             ("qoder", "\(home)/.qoder/projects"),
             ("codebuddy", "\(home)/.codebuddy/projects"),
             ("droid", "\(home)/.factory/sessions"),
@@ -195,6 +208,8 @@ enum SessionDiscovery {
             ("kimi", "\(home)/.kimi/sessions"),
             ("grok", "\(ConfigInstaller.grokHome())/sessions"),
         ]
+            // ~/.gemini/tmp, and ~/.cache/.gemini/tmp for sandboxed runs.
+            + GeminiDiscovery.runtimeRoots(home: home).map { ("gemini", "\($0)/tmp") }
         let fm = FileManager.default
         // By identity: an extra dir that is a primary one under another
         // spelling (symlink, case) must not be watched twice.
@@ -205,6 +220,9 @@ enum SessionDiscovery {
             return path
         }
         if ConfigInstaller.isEnabled(source: "cline") {
+            // Cline's SDK: each session's manifest and messages.
+            let sdkSessions = "\(ClineDiscovery.clineDataRoot(home: home))/sessions"
+            if fm.fileExists(atPath: sdkSessions) { roots.append(sdkSessions) }
             let clineBase = ClineDiscovery.clineStorageRoot()
             for sub in ["state", "tasks"] {
                 let p = "\(clineBase)/\(sub)"

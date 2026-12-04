@@ -67,7 +67,7 @@ enum HookFormat {
     /// is a blocking approval hook: its stdout decision resolves ZCode's
     /// permission dialog (#258).
     case zcode
-    /// MiniMax Code CLI (`mcode`, npm @minimax-ai/code). The hook contract is
+    /// MiniMax Code (`mcode`, npm @minimax-ai/code). The hook contract is
     /// Claude-compatible (same PascalCase events, same stdin/stdout JSON), but
     /// mcode has NO settings.json hooks key — shell hooks are only loadable
     /// through a Plugin. The installer writes a local plugin pack
@@ -186,6 +186,10 @@ struct ConfigInstaller {
     private static let ompAgentDir = NSHomeDirectory() + "/.omp/agent"
     private static let ompExtensionDir = NSHomeDirectory() + "/.omp/agent/extensions"
     private static let ompExtensionPath = NSHomeDirectory() + "/.omp/agent/extensions/codeisland.ts"
+    // Step Code (StepFun) is built on pi and loads pi extensions from its own agent dir.
+    private static let stepCodeAgentDir = NSHomeDirectory() + "/.stepcode/agent"
+    private static let stepCodeExtensionDir = NSHomeDirectory() + "/.stepcode/agent/extensions"
+    private static let stepCodeExtensionPath = NSHomeDirectory() + "/.stepcode/agent/extensions/codeisland.ts"
     // OpenClaw (openclaw.ai) — Gateway daemon. We install a local plugin pack
     // directory and register it in ~/.openclaw/openclaw.json via
     // plugins.load.paths + plugins.entries.codeisland.enabled.
@@ -278,7 +282,7 @@ struct ConfigInstaller {
 
     // MARK: - MiniMax Code home resolution
 
-    /// Resolve MiniMax Code CLI's data root. `MINIMAX_DATA_DIR` overrides the
+    /// Resolve MiniMax Code's data root. `MINIMAX_DATA_DIR` overrides the
     /// default `~/.minimax` (the docs list `MAVIS_DATA_DIR` as a compatibility
     /// fallback with lower priority). Whitespace-only values are treated as unset.
     static func minimaxHome() -> String {
@@ -389,9 +393,10 @@ struct ConfigInstaller {
                 ("AfterAgent", 10000, false),
             ]
         ),
-        // Cursor
+        // Grok Build's app, formerly Cursor (renamed 2026-11-30; same
+        // ~/.cursor/hooks.json, same bundle id)
         CLIConfig(
-            name: "Cursor", source: "cursor",
+            name: "Grok Build (Cursor)", source: "cursor",
             configPath: ".cursor/hooks.json", configKey: "hooks",
             format: .flat,
             events: [
@@ -407,30 +412,31 @@ struct ConfigInstaller {
                 ("stop", 5, false),
             ]
         ),
-        // Trae
+        // TRAE
         CLIConfig(
-            name: "Trae", source: "trae",
+            name: "TRAE", source: "trae",
             configPath: ".trae/hooks.json", configKey: "hooks",
             format: .traeIDE,
             events: defaultEvents(for: .traeIDE)
         ),
-        // Trae CN
+        // TRAE CN
         CLIConfig(
-            name: "Trae CN", source: "traecn",
+            name: "TRAE CN", source: "traecn",
             configPath: ".trae-cn/hooks.json", configKey: "hooks",
             format: .traeIDE,
             events: defaultEvents(for: .traeIDE)
         ),
-        // TraeCli
+        // TRAE CLI (1.0, `trae-cli`)
         CLIConfig(
-            name: "TraeCli", source: "traecli",
+            name: "TRAE CLI", source: "traecli",
             configPath: ".trae/traecli.yaml", configKey: "hooks",
             format: .traecli,
             events: defaultEvents(for: .traecli)
         ),
-        // Trae CLI Next — hooks.json moved under ~/.trae/cli and uses TraeX event names.
+        // TRAE CLI 2.0 (`traex`, first added as "Trae CLI Next") — hooks.json
+        // moved under ~/.trae/cli and uses TraeX event names.
         CLIConfig(
-            name: "Trae CLI Next", source: "traecli-next",
+            name: "TRAE CLI 2.0", source: "traecli-next",
             configPath: ".trae/cli/hooks.json", configKey: "hooks",
             format: .nested,
             events: traecliNextEvents(),
@@ -517,28 +523,20 @@ struct ConfigInstaller {
             format: .claude,
             events: defaultEvents(for: .claude)
         ),
-        // CodyBuddyCN — CodeBuddy CN variant
+        // CodeBuddy CN has no row of its own: its IDE's agent runs the hooks
+        // above, and the bridge tells its events apart by the IDE's bundle id.
+        // The ~/.codybuddycn file once written here is in retiredHookFiles.
+        // Step Code (StepFun's agent, built on pi): CodeIsland's pi extension,
+        // labelled for Step Code, auto-discovered from ~/.stepcode/agent/extensions.
+        // The `stepfun` source is the old "StepFun" entry's; the hooks it wrote
+        // to ~/.stepfun/settings.json were read by nothing (retiredHookFiles).
         CLIConfig(
-            name: "CodyBuddyCN", source: "codybuddycn",
-            configPath: ".codybuddycn/settings.json", configKey: "hooks",
-            format: .claude,
-            events: defaultEvents(for: .claude)
+            name: "Step Code", source: "stepfun",
+            configPath: ".stepcode/agent/extensions/codeisland.ts", configKey: "",
+            format: .none,
+            events: []
         ),
-        // StepFun — Claude Code fork
-        CLIConfig(
-            name: "StepFun", source: "stepfun",
-            configPath: ".stepfun/settings.json", configKey: "hooks",
-            format: .claude,
-            events: defaultEvents(for: .claude)
-        ),
-        // AntiGravity — Claude Code fork
-        CLIConfig(
-            name: "AntiGravity", source: "antigravity",
-            configPath: ".antigravity/settings.json", configKey: "hooks",
-            format: .claude,
-            events: defaultEvents(for: .claude)
-        ),
-        // Google Antigravity (Gemini-based IDE/CLI) — NOT the Claude-fork above.
+        // Google Antigravity — the app, Antigravity IDE and the agy CLI.
         // Reads a STANDALONE ~/.gemini/config/hooks.json (NOT Gemini-CLI's
         // settings.json "hooks" key) wrapped in a named-config object keyed by
         // "codeisland". Event names are Claude-style PascalCase; stdin carries no
@@ -557,6 +555,16 @@ struct ConfigInstaller {
             format: .claude,
             events: defaultEvents(for: .claude)
         ),
+        // WorkBuddy AI (workbuddy.ai): the same app under its own data folder
+        // (product.json `dataFolderName`, 5.11.7). Its sessions are WorkBuddy's;
+        // the bundle id names the edition.
+        CLIConfig(
+            name: "WorkBuddy AI", source: "workbuddy-ai",
+            configPath: ".workbuddy-ai/settings.json", configKey: "hooks",
+            format: .claude,
+            events: defaultEvents(for: .claude),
+            bridgeSourceOverride: "workbuddy"
+        ),
         // Hermes (Nous Research) — NOT a Claude Code fork. Reads shell hooks from
         // ~/.hermes/config.yaml under a `hooks:` map keyed by snake_case event
         // names. Writing settings.json (the old behavior) meant Hermes never even
@@ -571,7 +579,7 @@ struct ConfigInstaller {
         // $GROK_HOME/hooks. Use `.nested` rather than the Claude format because
         // Grok rejects `matcher` on lifecycle events such as SessionStart/Stop.
         CLIConfig(
-            name: "Grok CLI", source: "grok",
+            name: "Grok Build CLI", source: "grok",
             configPath: "hooks/codeisland.json", configKey: "hooks",
             format: .nested,
             events: GrokHookForwardingPolicy.managedHookEvents.map { ($0, 5, false) },
@@ -598,20 +606,16 @@ struct ConfigInstaller {
                 ("PreCompact", 5000, true),
             ]
         ),
-        // GitHub Copilot CLI
+        // GitHub Copilot CLI. agentStop ends the turn; notification brings the
+        // terminal's permission prompt (`permission_prompt`), shown display-only.
+        // No permissionRequest: it runs before Copilot's own rules and session
+        // approvals, for tools the CLI then runs unasked, and nothing answers it
+        // from the island yet.
         CLIConfig(
             name: "Copilot", source: "copilot",
             configPath: ".copilot/hooks/codeisland.json", configKey: "hooks",
             format: .copilot,
-            events: [
-                ("sessionStart", 5, false),
-                ("sessionEnd", 5, true),
-                ("userPromptSubmitted", 5, false),
-                ("preToolUse", 5, false),
-                ("postToolUse", 5, true),
-                ("errorOccurred", 5, true),
-                ("agentStop", 5, true),
-            ]
+            events: defaultEvents(for: .copilot)
         ),
         // Kimi Code CLI — TOML hooks in ~/.kimi-code/config.toml (legacy: ~/.kimi).
         // See https://www.kimi.com/code/docs/kimi-code-cli/customization/hooks.html
@@ -623,15 +627,21 @@ struct ConfigInstaller {
             rootOverride: { ConfigInstaller.kimiHome() },
             displayPathOverride: { ConfigInstaller.displayKimiConfigPath() }
         ),
-        // Kiro CLI — agent-scoped JSON at ~/.kiro/agents/codeisland.json.
-        // User must launch with `kiro --agent codeisland` for hooks to fire (#127).
+        // Kiro CLI — agent-scoped JSON at ~/.kiro/agents/codeisland.json, the
+        // hooks Kiro's V2 harness runs for `kiro-cli --agent codeisland` (#127).
+        // V3, its default since Kiro CLI 3.0, runs CodeIsland's files in
+        // ~/.kiro/hooks in every session too (installKiroGlobalHooks).
         CLIConfig(
             name: "Kiro", source: "kiro",
             configPath: ".kiro/agents/codeisland.json", configKey: "hooks",
             format: .kiroAgent,
             events: defaultEvents(for: .kiroAgent)
         ),
-        // Cline — file-based hooks in ~/Documents/Cline/Hooks/<EventName>
+        // Cline — file-based hooks in ~/Documents/Cline/Hooks/<EventName>. The VS
+        // Code extension and Cline's SDK (the CLI, the desktop app) both run them;
+        // the SDK also looks in ~/.cline/hooks, so they go in this one place only,
+        // or each event would reach the island twice. The SDK runs TaskError and
+        // SessionShutdown; the extension, in v4, neither of them.
         CLIConfig(
             name: "Cline", source: "cline",
             configPath: "Documents/Cline/Hooks",
@@ -645,6 +655,8 @@ struct ConfigInstaller {
                 ("TaskResume",       5, true),
                 ("TaskCancel",       5, true),
                 ("TaskComplete",     5, true),
+                ("TaskError",        5, true),
+                ("SessionShutdown",  5, true),
                 ("PreCompact",       5, true),
             ]
         ),
@@ -699,13 +711,13 @@ struct ConfigInstaller {
             format: .zcode,
             events: defaultEvents(for: .zcode)
         ),
-        // MiniMax Code CLI (`mcode`) — hook contract is Claude-compatible, but
+        // MiniMax Code (`mcode`) — hook contract is Claude-compatible, but
         // hooks are only loadable through a local Plugin. The dedicated
         // installer (see `.minimaxPlugin`) writes the whole plugin pack;
         // configPath below is the hooks file inside it, for display/repair.
         // mcode auto-discovers the plugin on the next session start.
         CLIConfig(
-            name: "MiniMax Code CLI", source: "minimax",
+            name: "MiniMax Code", source: "minimax",
             configPath: "plugins/codeisland/hooks/hooks.json", configKey: "hooks",
             format: .minimaxPlugin,
             events: defaultEvents(for: .minimaxPlugin),
@@ -804,16 +816,23 @@ struct ConfigInstaller {
                 ("post_compact", 5, true),
             ]
         case .copilot:
+            // agentStop since Copilot CLI 0.0.401, notification since 1.0.18
+            // (github/copilot-cli changelog.md).
             return [
                 ("sessionStart", 5, false),
                 ("sessionEnd", 5, true),
                 ("userPromptSubmitted", 5, false),
                 ("preToolUse", 5, false),
                 ("postToolUse", 5, true),
+                ("agentStop", 5, true),
+                ("notification", 5, true),
                 ("errorOccurred", 5, true),
             ]
         case .kimi:
-            // Kimi Code CLI limits: max timeout 600, no PermissionRequest event
+            // The hooks Kimi Code (~/.kimi-code), from its first release,
+            // and the older kimi-cli (~/.kimi) both have; Kimi's timeouts top
+            // out at 600 s. Kimi Code's own are added for its home only, as
+            // far as the installed release takes them (`kimiEvents(for:)`).
             return [
                 ("UserPromptSubmit", 5, true),
                 ("PreToolUse", 5, false),
@@ -1075,6 +1094,7 @@ struct ConfigInstaller {
         try? fm.removeItem(atPath: legacyBridgePath)
         try? fm.removeItem(atPath: legacyHookScriptPath)
         removeStrayDshFile(fm: fm)
+        removeRetiredHookEntries(fm: fm)
 
         // A previous run may have created the Claude config dir after the resolution was
         // memoized, so re-resolve before installing into it.
@@ -1096,7 +1116,8 @@ struct ConfigInstaller {
                 if !installHermesHooks(fm: fm) { ok = false }
             } else if cli.format == .zcode {
                 if !installZcodeHooks(fm: fm) { ok = false }
-            } else if cli.source == "pi" || cli.source == "omp" || cli.source == "openclaw" || cli.source == "dsh" {
+            } else if cli.source == "pi" || cli.source == "omp" || cli.source == "stepfun"
+                        || cli.source == "openclaw" || cli.source == "dsh" {
                 continue
             } else {
                 if !installExternalHooks(cli: cli, fm: fm) { ok = false }
@@ -1137,6 +1158,11 @@ struct ConfigInstaller {
             if !installOmpExtension(fm: fm) { ok = false }
         }
 
+        // Install Step Code's copy of the pi extension
+        if isEnabled(source: "stepfun") {
+            if !installStepCodeExtension(fm: fm) { ok = false }
+        }
+
         // Install OpenClaw plugin
         if isEnabled(source: "openclaw") {
             if !installOpenclawPlugin(fm: fm) { ok = false }
@@ -1152,6 +1178,7 @@ struct ConfigInstaller {
         // Also clean up legacy paths (#32)
         try? fm.removeItem(atPath: legacyBridgePath)
         try? fm.removeItem(atPath: legacyHookScriptPath)
+        removeRetiredHookEntries(fm: fm)
 
         for cli in allCLIs {
             if cli.source == "traecli" {
@@ -1164,6 +1191,8 @@ struct ConfigInstaller {
                 uninstallPiExtension(fm: fm)
             } else if cli.source == "omp" {
                 uninstallOmpExtension(fm: fm)
+            } else if cli.source == "stepfun" {
+                uninstallStepCodeExtension(fm: fm)
             } else if cli.source == "openclaw" {
                 uninstallOpenclawPlugin(fm: fm)
             } else if cli.source == "dsh" {
@@ -1199,6 +1228,7 @@ struct ConfigInstaller {
         if source == "mimo" { return isMimoPluginInstalled(fm: FileManager.default) }
         if source == "pi" { return isPiExtensionInstalled(fm: FileManager.default) }
         if source == "omp" { return isOmpExtensionInstalled(fm: FileManager.default) }
+        if source == "stepfun" { return isStepCodeExtensionInstalled(fm: FileManager.default) }
         if source == "openclaw" { return isOpenclawPluginInstalled(fm: FileManager.default) }
         if source == "dsh" { return isDshInstalled() }
         if source == "traecli" { return isTraecliHooksInstalled(fm: FileManager.default) }
@@ -1220,6 +1250,7 @@ struct ConfigInstaller {
         if source == "mimo" { return mimoPresenceDetected() }
         if source == "pi" { return FileManager.default.fileExists(atPath: piAgentDir) }
         if source == "omp" { return FileManager.default.fileExists(atPath: ompAgentDir) }
+        if source == "stepfun" { return FileManager.default.fileExists(atPath: stepCodeAgentDir) }
         if source == "openclaw" { return FileManager.default.fileExists(atPath: openclawDir) }
         if source == "dsh" {
             // DSH harness home defaults to ~/.dsh (override with $DSH_HOME).
@@ -1231,21 +1262,17 @@ struct ConfigInstaller {
         if source == "grok" { return FileManager.default.fileExists(atPath: grokHome()) }
         if source == "copilot" { return FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.copilot") }
         if source == "cline" { return clinePresenceDetected() }
-        if source == "google-antigravity" {
-            // Detect via Antigravity-specific markers, NOT bare ~/.gemini (which the
-            // plain Gemini CLI also creates). See installExternalHooks gating (#215).
-            let fm = FileManager.default
-            return fm.fileExists(atPath: NSHomeDirectory() + "/.gemini/config")
-                || fm.fileExists(atPath: NSHomeDirectory() + "/.gemini/antigravity-cli")
-        }
+        if source == "google-antigravity" { return antigravityPresenceDetected() }
         // ZCode's config lives one level below the app's real root (~/.zcode/cli/),
         // so detect against the root itself rather than cli.dirPath (#245).
         if source == "zcode" { return FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.zcode") }
         // Kimi Code CLI moved from ~/.kimi (kimi-cli) to ~/.kimi-code.
         if source == "kimi" { return kimiPresenceDetected() }
-        // MiniMax Code CLI: detect the data root (honors $MINIMAX_DATA_DIR) —
+        // MiniMax Code: detect the data root (honors $MINIMAX_DATA_DIR) —
         // the plugin dir only exists AFTER we install hooks.
         if source == "minimax" { return minimaxPresenceDetected() }
+        // Kiro: its home, before CodeIsland has made agents/ or hooks/ in it.
+        if source == "kiro" { return FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.kiro") }
         guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
         return FileManager.default.fileExists(atPath: cli.dirPath)
     }
@@ -1259,6 +1286,74 @@ struct ConfigInstaller {
             return FileManager.default.fileExists(atPath: home)
         }
         return FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.dsh")
+    }
+
+    /// Google Antigravity is on this machine: the hooks folder every Antigravity
+    /// reads (~/.gemini/config) or one of their data folders — the agent app's
+    /// ~/.gemini/antigravity, the editor's ~/.gemini/antigravity-ide, agy's
+    /// ~/.gemini/antigravity-cli. Never bare ~/.gemini, which the plain Gemini
+    /// CLI creates too (#215).
+    static func antigravityPresenceDetected(
+        geminiRoot: String = NSHomeDirectory() + "/.gemini",
+        fm: FileManager = .default
+    ) -> Bool {
+        ["config", "antigravity", "antigravity-ide", "antigravity-cli"].contains {
+            fm.fileExists(atPath: (geminiRoot as NSString).appendingPathComponent($0))
+        }
+    }
+
+    // MARK: - Retired hook files
+
+    /// Hook files CodeIsland used to write where no agent reads them. Nothing is
+    /// installed there any more; install and uninstall passes take CodeIsland's
+    /// own entries back out and leave the user's entries, the rest of the file
+    /// and the file itself as they are.
+    static func retiredHookFiles(home: String = NSHomeDirectory()) -> [CLIConfig] {
+        [
+            // "AntiGravity", taken for a Claude Code fork reading
+            // ~/.antigravity/settings.json. No Antigravity reads that file:
+            // ~/.antigravity is the editor's VS Code data folder from before
+            // Antigravity 2.0, and the app, the editor and agy all read
+            // ~/.gemini/config/hooks.json (https://antigravity.google/docs/hooks).
+            CLIConfig(
+                name: "AntiGravity", source: "antigravity",
+                configPath: ".antigravity/settings.json", configKey: "hooks",
+                format: .claude,
+                events: [],
+                rootOverride: { home }
+            ),
+            // CodeBuddy CN keeps its data in ~/.codebuddycn (product.json
+            // dataFolderName, 4.12.4) and its agent runs the hooks in
+            // ~/.codebuddy/settings.json; nothing reads the misspelt folder.
+            CLIConfig(
+                name: "CodyBuddyCN", source: "codybuddycn",
+                configPath: ".codybuddycn/settings.json", configKey: "hooks",
+                format: .claude,
+                events: [],
+                rootOverride: { home }
+            ),
+            // The old "StepFun" entry's. Step Code, built on pi, runs
+            // extensions instead (its pi extension, `stepfun` source).
+            CLIConfig(
+                name: "StepFun", source: "stepfun",
+                configPath: ".stepfun/settings.json", configKey: "hooks",
+                format: .claude,
+                events: [],
+                rootOverride: { home }
+            ),
+        ]
+    }
+
+    /// Takes CodeIsland's entries out of the retired hook files that hold any;
+    /// a file without them is not rewritten.
+    static func removeRetiredHookEntries(home: String = NSHomeDirectory(), fm: FileManager = .default) {
+        for cli in retiredHookFiles(home: home) {
+            guard let root = parseJSONFile(at: cli.fullPath, fm: fm),
+                  let hooks = root[cli.configKey] as? [String: Any],
+                  hooks.values.contains(where: { ($0 as? [[String: Any]])?.contains(where: containsOurHook) == true })
+            else { continue }
+            uninstallHooks(cli: cli, fm: fm)
+        }
     }
 
     /// Earlier versions' repair pass wrote `{"": {}}` to a *file* at `~/.dsh`
@@ -1290,22 +1385,35 @@ struct ConfigInstaller {
         }
     }
 
-    /// AiWork CLI (`aiwork` / legacy `dtcoder` on PATH, or Agentix state).
-    static func aiworkCliIsPresent(fileManager fm: FileManager = .default) -> Bool {
-        let pathDirs = (ProcessInfo.processInfo.environment["PATH"] ?? "")
+    /// The commands AiWork's CLI and TUI install (install-aiwork.sh): one per
+    /// distribution (internal `aiwork`, the default `aiworkcn`, global
+    /// `aiworkcli`), the TUI's `aiwork-tui`, and the DTCoder names each keeps
+    /// as a compatibility link.
+    static let aiworkCliBinaries = [
+        "aiwork", "aiworkcn", "aiworkcli", "aiwork-tui",
+        "dtcoder", "dtcodercn", "dtcodercli", "dtcoder-tui",
+    ]
+
+    /// AiWork CLI (one of `aiworkCliBinaries` on PATH, or Agentix state).
+    static func aiworkCliIsPresent(
+        fileManager fm: FileManager = .default,
+        searchPath: String? = ProcessInfo.processInfo.environment["PATH"],
+        stateDirs: [String] = AiWorkWatchClient.defaultStateDirs()
+    ) -> Bool {
+        let pathDirs = (searchPath ?? "")
             .split(separator: ":")
             .map(String.init)
-        let binaries = ["aiwork", "dtcoder"]
         for dir in pathDirs {
-            for binary in binaries where fm.isExecutableFile(atPath: (dir as NSString).appendingPathComponent(binary)) {
+            for binary in aiworkCliBinaries where fm.isExecutableFile(atPath: (dir as NSString).appendingPathComponent(binary)) {
                 return true
             }
         }
-        // TUI brings up the Agentix daemon under ~/.agentix even without the GUI app.
-        // A GUI-launched CodeIsland inherits launchd's minimal PATH, so this state
-        // directory — the same root the watcher discovers sockets under — is the
-        // check that actually decides in practice.
-        return fm.fileExists(atPath: AiWorkWatchClient.defaultStateDir() + "/run")
+        // The TUI brings up the Agentix daemon under its state directory
+        // (~/.agentix, or ~/.agentix-global for the global distribution) even
+        // without the GUI app. A GUI-launched CodeIsland inherits launchd's
+        // minimal PATH, so these directories — the same roots the watcher
+        // discovers sockets under — are the check that decides in practice.
+        return stateDirs.contains { fm.fileExists(atPath: $0 + "/run") }
     }
 
     /// Either GUI or CLI/TUI is available.
@@ -1360,6 +1468,9 @@ struct ConfigInstaller {
             if source == "omp" {
                 return installOmpExtension(fm: fm)
             }
+            if source == "stepfun" {
+                return installStepCodeExtension(fm: fm)
+            }
             guard let cli = allCLIs.first(where: { $0.source == source }) else { return false }
             if cli.source == "claude" {
                 return installClaudeHooks(cli: cli, fm: fm)
@@ -1384,6 +1495,8 @@ struct ConfigInstaller {
                 uninstallPiExtension(fm: fm)
             } else if source == "omp" {
                 uninstallOmpExtension(fm: fm)
+            } else if source == "stepfun" {
+                uninstallStepCodeExtension(fm: fm)
             } else if let cli = allCLIs.first(where: { $0.source == source }) {
                 if cli.source == "traecli" {
                     uninstallTraecliHooks(fm: fm)
@@ -1411,18 +1524,30 @@ struct ConfigInstaller {
             guard isEnabled(source: cli.source) else { continue }
             let dirExists: Bool
             if cli.format == .copilot {
-                dirExists = fm.fileExists(atPath: NSHomeDirectory() + "/.copilot")
+                dirExists = fm.fileExists(atPath: (cli.dirPath as NSString).deletingLastPathComponent)
             } else if cli.source == "grok" {
                 // The hooks directory does not exist on a fresh Grok install;
                 // its parent $GROK_HOME is the installation marker.
                 dirExists = fm.fileExists(atPath: grokHome())
+            } else if cli.format == .antigravityNamed {
+                // ~/.gemini/config may not exist yet where the Antigravity app
+                // or editor has only its data folder.
+                dirExists = fm.fileExists(atPath: cli.dirPath) || antigravityPresenceDetected(
+                    geminiRoot: (cli.dirPath as NSString).deletingLastPathComponent, fm: fm
+                )
             } else if cli.source == "pi" {
                 dirExists = fm.fileExists(atPath: piAgentDir)
             } else if cli.source == "omp" {
                 dirExists = fm.fileExists(atPath: ompAgentDir)
+            } else if cli.source == "stepfun" {
+                dirExists = fm.fileExists(atPath: stepCodeAgentDir)
             } else if cli.format == .zcode {
                 // Config lives one level below the app's real root (#245).
                 dirExists = fm.fileExists(atPath: NSHomeDirectory() + "/.zcode")
+            } else if cli.source == "kiro" {
+                // ~/.kiro is Kiro's own; its agents/ and hooks/ folders may
+                // not be there yet.
+                dirExists = fm.fileExists(atPath: kiroRoot(for: cli))
             } else if cli.source == "minimax" {
                 // The plugin pack lives two levels under the data root, so the
                 // generic dirPath check would never exist pre-install; the
@@ -1467,6 +1592,23 @@ struct ConfigInstaller {
                 }
                 continue
             }
+            if cli.source == "stepfun" {
+                if isStepCodeExtensionInstalled(fm: fm) { continue }
+                if installStepCodeExtension(fm: fm) {
+                    repaired.append(cli.name)
+                }
+                continue
+            }
+            // Kiro CLI V3's hooks folder holds CodeIsland's own files, put right
+            // whatever the agent file below holds (a user may have pruned it, #182).
+            if cli.source == "kiro" {
+                let kiroRoot = kiroRoot(for: cli)
+                if !isKiroGlobalHooksInstalled(kiroRoot: kiroRoot, fm: fm),
+                   installKiroGlobalHooks(kiroRoot: kiroRoot, fm: fm),
+                   isKiroGlobalHooksInstalled(kiroRoot: kiroRoot, fm: fm) {
+                    repaired.append(cli.name)
+                }
+            }
             if isHooksInstalled(for: cli, fm: fm) { continue }
             // #182: respect a user who deleted some hook events by hand — don't
             // re-add them unless nothing of ours remains or a stale entry needs
@@ -1478,7 +1620,7 @@ struct ConfigInstaller {
                 }
             } else {
                 guard installExternalHooks(cli: cli, fm: fm) else { continue }
-                if isHooksInstalled(for: cli, fm: fm) {
+                if isHooksInstalled(for: cli, fm: fm), !repaired.contains(cli.name) {
                     repaired.append(cli.name)
                 }
             }
@@ -1776,9 +1918,11 @@ struct ConfigInstaller {
             return installMinimaxHooks(cli: cli, fm: fm)
         }
 
+        // Kiro CLI V3's hooks folder, written beside the agent file below.
+        var kiroFolderWritten = true
         if cli.format == .copilot {
             // Copilot: check root ~/.copilot exists, create hooks subdir if needed
-            let rootDir = NSHomeDirectory() + "/.copilot"
+            let rootDir = (cli.dirPath as NSString).deletingLastPathComponent
             guard fm.fileExists(atPath: rootDir) else { return true }
             if !fm.fileExists(atPath: cli.dirPath) {
                 try? fm.createDirectory(atPath: cli.dirPath, withIntermediateDirectories: true)
@@ -1794,24 +1938,27 @@ struct ConfigInstaller {
             }
         } else if cli.format == .kiroAgent {
             // Kiro: check ~/.kiro exists; create agents/ subdir if needed.
-            let kiroRoot = NSHomeDirectory() + "/.kiro"
+            let kiroRoot = cli.source == "kiro" ? kiroRoot(for: cli) : NSHomeDirectory() + "/.kiro"
             guard fm.fileExists(atPath: kiroRoot) else { return true }
+            if cli.source == "kiro" {
+                kiroFolderWritten = installKiroGlobalHooks(kiroRoot: kiroRoot, fm: fm)
+            }
             if !fm.fileExists(atPath: cli.dirPath) {
                 try? fm.createDirectory(atPath: cli.dirPath, withIntermediateDirectories: true)
+            }
+            // Once V3 has made the agent's hooks a list, they stay one.
+            if parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] is [Any] {
+                return installKiroAgentHookList(cli: cli, fm: fm) && kiroFolderWritten
             }
         } else if cli.format == .antigravityNamed {
             // Google Antigravity shares the ~/.gemini root with the plain Gemini
             // CLI, so we must NOT install just because ~/.gemini exists — that
             // would write a stray hooks.json into a Gemini-only user's home.
-            // Gate on an Antigravity-specific marker: the shared ~/.gemini/config
-            // dir (where agy-cli writes per CHANGELOG v1.0.8) or the legacy
-            // ~/.gemini/antigravity-cli dir.
-            let geminiRoot = NSHomeDirectory() + "/.gemini"
+            // Gate on an Antigravity-specific marker (antigravityPresenceDetected).
             let configDir = cli.dirPath                       // ~/.gemini/config
-            let antigravityDir = geminiRoot + "/antigravity-cli"
-            let hasAntigravityPresence =
-                fm.fileExists(atPath: configDir) || fm.fileExists(atPath: antigravityDir)
-            guard hasAntigravityPresence else { return true }
+            let geminiRoot = (configDir as NSString).deletingLastPathComponent
+            guard fm.fileExists(atPath: configDir)
+                    || antigravityPresenceDetected(geminiRoot: geminiRoot, fm: fm) else { return true }
             if !fm.fileExists(atPath: configDir) {
                 try? fm.createDirectory(atPath: configDir, withIntermediateDirectories: true)
             }
@@ -1840,6 +1987,8 @@ struct ConfigInstaller {
         let quotedBridge = bridgeCommand.contains(" ") ? "\"\(bridgeCommand)\"" : bridgeCommand
         let bridgeSource = cli.bridgeSourceOverride ?? cli.source
         let baseCommand = "\(quotedBridge) --source \(bridgeSource)"
+        // Factory: an event its hooks.json defines gets ours there (FactoryHooksFile).
+        var factoryHooks = cli.source == "droid" ? FactoryHooksFile.load(factoryDir: cli.dirPath, fm: fm) : nil
 
         for (event, timeout, _) in cli.events {
             var eventEntries = hooks[event] as? [[String: Any]] ?? []
@@ -1870,7 +2019,10 @@ struct ConfigInstaller {
                 // Treat like flat for custom JSON hook configs; built-in TraeCli uses YAML install path.
                 entry = ["command": "\(baseCommand) --event \(event)"]
             case .copilot:
-                // Copilot CLI stdin lacks session_id/hook_event_name — pass event name via flag
+                // Hooks named in camelCase get camelCase stdin, which names no
+                // event (notification's aside) — pass it via flag. PascalCase
+                // names would bring snake_case stdin with hook_event_name and
+                // session_id, but only from Copilot CLI 1.0.21.
                 let copilotCommand = "\(baseCommand) --event \(event)"
                 entry = ["type": "command", "bash": copilotCommand, "timeoutSec": timeout]
             case .kimi:
@@ -1915,9 +2067,17 @@ struct ConfigInstaller {
                 // Handled at the top of installExternalHooks; never reaches here
                 return false
             }
+            if factoryHooks?.defines(event) == true {
+                factoryHooks?.place(entry, for: event)
+                if eventEntries.isEmpty { hooks.removeValue(forKey: event) } else { hooks[event] = eventEntries }
+                continue
+            }
             eventEntries.append(entry)
             hooks[event] = eventEntries
         }
+        // hooks.json first: should settings.json then fail, ours is in both
+        // for a while, and Droid runs a handler it finds twice only once.
+        if let factoryHooks, !factoryHooks.write(fm: fm) { return false }
 
         // Seed file if missing — ensure Copilot's required "version" key lands first so the key-order
         // for downstream readers stays stable across installs.
@@ -1933,11 +2093,11 @@ struct ConfigInstaller {
         } else if cli.format == .kiroAgent, (originalText == nil || originalText?.isEmpty == true) {
             // Kiro agent JSON requires at minimum a "name" field. Seed a minimal agent
             // skeleton so the file is a valid Kiro agent the user can launch with
-            // `kiro --agent codeisland`.
+            // `kiro-cli --agent codeisland`.
             seeded = """
             {
               "name": "codeisland",
-              "description": "Auto-generated by CodeIsland — relays Kiro hook events to the macOS Dynamic Island. Launch with `kiro --agent codeisland`."
+              "description": "Auto-generated by CodeIsland — relays Kiro hook events to the macOS Dynamic Island. With Kiro CLI's V2 harness, launch with `kiro-cli --agent codeisland`; V3 runs CodeIsland's hooks in ~/.kiro/hooks without it."
             }
             """
         }
@@ -1948,7 +2108,7 @@ struct ConfigInstaller {
             key: cli.configKey,
             value: hooks,
             fm: fm
-        ) else { return false }
+        ), kiroFolderWritten else { return false }
         // A hooks.json without the activation flag is not an installed Codex
         // integration. Extra roots perform their own shared-file ownership check
         // before activating; primary install/toggle/repair must propagate failure.
@@ -2802,6 +2962,15 @@ struct ConfigInstaller {
     // stdout decision resolves mcode's approval prompt. No registration file,
     // no restart of any daemon — the plugin is picked up by the next mcode
     // session start.
+    //
+    // The pack deliberately has no native `.minimax-plugin/plugin.json`.
+    // mcode reads that manifest in place of the Claude one when both are
+    // there (local-runtime-v2 plugin-system/plugin/package/package-readers.ts),
+    // and then runs the hooks in its own format: tool names and inputs stay
+    // mcode's (`bash`, not `Bash`; plugin-hooks/src/wire-tool-adapter.ts),
+    // and an `updatedInput` in the answer is dropped (runner.ts). Its schema
+    // also wants an author, a category, example queries and an icon file, and
+    // a manifest it rejects takes every hook of the pack with it.
 
     /// Marker written into the manifest so uninstall only ever removes OUR pack.
     private static let minimaxManifestMarker = "CodeIsland MiniMax Code plugin"
@@ -2982,6 +3151,66 @@ struct ConfigInstaller {
 
     // MARK: - Kimi Code CLI (TOML hooks)
 
+    /// The hooks only Kimi Code (~/.kimi-code) has: a turn that died on an
+    /// error (StopFailure), one the user interrupted (Interrupt, sent in
+    /// place of Stop), and the approval prompts it shows in its own terminal
+    /// (PermissionRequest as one opens, PermissionResult once it is
+    /// answered), all four fired without waiting for the hook. kimi-cli
+    /// (~/.kimi) keeps the table it always had.
+    static let kimiCodeOnlyEvents: [(String, Int, Bool)] = [
+        ("StopFailure", 5, true),
+        ("Interrupt", 5, true),
+        ("PermissionRequest", 5, true),
+        ("PermissionResult", 5, true),
+    ]
+
+    /// The Kimi Code release that first took each of its own hooks
+    /// (HOOK_EVENT_TYPES in packages/agent-core/src/session/hooks/types.ts at
+    /// each release tag: 0.7.0 lacks the approval hooks, 0.13.1 lacks
+    /// Interrupt). StopFailure, like every hook of the shared table, has been
+    /// there since 0.1.1, the first release on npm. A release before these
+    /// refuses the whole config ("Invalid configuration in …") and Kimi Code
+    /// doesn't start.
+    static let kimiCodeEventMinimumVersions: [String: String] = [
+        "PermissionRequest": "0.8.0",
+        "PermissionResult": "0.8.0",
+        "Interrupt": "0.14.0",
+    ]
+
+    /// How `kimiEvents(for:)` learns the lowest installed Kimi Code version:
+    /// read from its files by `KimiCodeVersionProbe`, never by running
+    /// `kimi`. A test process gets "unknown" — what a machine without Kimi
+    /// Code gets — unless a test installs a version of its own.
+    static var kimiCodeVersionProvider: () -> String? = {
+        RuntimeEnvironment.isRunningTests ? nil : KimiCodeVersionProbe.lowestInstalledVersion()
+    }
+
+    /// The hooks to install in, and expect from, the Kimi config `cli`
+    /// points at: in a Kimi Code home, the shared table and those of Kimi
+    /// Code's own that every installed copy takes — StopFailure alone when
+    /// the version is unknown.
+    static func kimiEvents(for cli: CLIConfig) -> [(String, Int, Bool)] {
+        guard isKimiCodeConfig(cli.fullPath) else { return cli.events }
+        return kimiEvents(for: cli, version: kimiCodeVersionProvider())
+    }
+
+    static func kimiEvents(for cli: CLIConfig, version: String?) -> [(String, Int, Bool)] {
+        guard isKimiCodeConfig(cli.fullPath) else { return cli.events }
+        let shared = Set(cli.events.map { $0.0 })
+        return cli.events + kimiCodeOnlyEvents.filter { event, _, _ in
+            guard !shared.contains(event) else { return false }
+            guard let minimum = kimiCodeEventMinimumVersions[event] else { return true }
+            guard let version else { return false }
+            return KimiCodeVersionProbe.version(version, isAtLeast: minimum)
+        }
+    }
+
+    /// Whether `configPath` is a Kimi Code home's config
+    /// (`~/.kimi-code/config.toml`) rather than kimi-cli's (`~/.kimi/config.toml`).
+    static func isKimiCodeConfig(_ configPath: String) -> Bool {
+        (configPath as NSString).deletingLastPathComponent.hasSuffix("/.kimi-code")
+    }
+
     internal static func installKimiHooks(cli: CLIConfig, fm: FileManager) -> Bool {
         let path = cli.fullPath
         var contents = ""
@@ -3009,7 +3238,7 @@ struct ConfigInstaller {
         let baseCommand = "\(quotedBridge) --source \(cli.source)"
 
         var hookBlocks: [String] = []
-        for (event, timeout, _) in cli.events {
+        for (event, timeout, _) in kimiEvents(for: cli) {
             var block = "[[hooks]]\nevent = \"\(event)\"\ncommand = \"\(baseCommand)\"\ntimeout = \(timeout)"
             if event == "PreToolUse" || event == "PostToolUse" || event == "PostToolUseFailure" {
                 block += "\nmatcher = \".*\""
@@ -3028,33 +3257,39 @@ struct ConfigInstaller {
         return fm.createFile(atPath: path, contents: contents.data(using: .utf8))
     }
 
+    /// `contents` without CodeIsland's `[[hooks]]` tables. A table runs from
+    /// its header to its last `key = value` line: a comment or blank line
+    /// after that is the user's and stays (it used to go with our table, on
+    /// every install and repair pass). The blank line install puts before
+    /// each of our tables goes with it.
     static func removeKimiHooks(from contents: String) -> String {
         let lines = contents.components(separatedBy: "\n")
         var result: [String] = []
         var i = 0
         while i < lines.count {
             let line = lines[i]
-            if line.trimmingCharacters(in: .whitespaces) == "[[hooks]]" {
-                var blockLines: [String] = [line]
-                var j = i + 1
-                while j < lines.count {
-                    let nextLine = lines[j]
-                    let trimmed = nextLine.trimmingCharacters(in: .whitespaces)
-                    if trimmed.hasPrefix("[[") || trimmed.hasPrefix("[") {
-                        break
-                    }
-                    blockLines.append(nextLine)
-                    j += 1
-                }
-                let blockText = blockLines.joined(separator: "\n")
-                if !blockText.contains("codeisland-bridge") {
-                    result.append(contentsOf: blockLines)
-                }
-                i = j
-            } else {
+            guard line.trimmingCharacters(in: .whitespaces) == "[[hooks]]" else {
                 result.append(line)
                 i += 1
+                continue
             }
+            var end = i
+            var j = i + 1
+            while j < lines.count {
+                let trimmed = lines[j].trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("[") { break }
+                if !trimmed.isEmpty && !trimmed.hasPrefix("#") { end = j }
+                j += 1
+            }
+            let table = lines[i...end]
+            if table.contains(where: { $0.contains("codeisland-bridge") }) {
+                if let last = result.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
+                    result.removeLast()
+                }
+            } else {
+                result.append(contentsOf: table)
+            }
+            i = end + 1
         }
         // Trim trailing blank lines
         while let last = result.last, last.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -3074,14 +3309,24 @@ struct ConfigInstaller {
     /// kimi-cli) will actually read. Matches install's `cli.fullPath` target —
     /// do not OR legacy when `~/.kimi-code` exists, or migrated users with hooks
     /// only under `~/.kimi` show a false "installed" while kimi-code ignores them.
+    ///
+    /// Our hook for one of Kimi Code's own events that the installed Kimi
+    /// Code doesn't take (an older copy turned up) also reads as not
+    /// installed, so the repair pass takes it out before Kimi refuses the
+    /// config. Both sides follow `kimiEvents(for:)`, so a config installed
+    /// for a version reads as installed for it, and the repair pass doesn't
+    /// rewrite it again a minute later.
     private static func isKimiHooksInstalled(cli: CLIConfig, fm: FileManager) -> Bool {
-        kimiHooksStatusConfigPaths(for: cli).contains { path in
+        let events = kimiEvents(for: cli)
+        let expected = Set(events.map { $0.0 })
+        let refused = kimiCodeOnlyEvents.map { $0.0 }.filter { !expected.contains($0) }
+        return kimiHooksStatusConfigPaths(for: cli).contains { path in
             guard fm.fileExists(atPath: path),
                   let data = fm.contents(atPath: path),
                   let contents = String(data: data, encoding: .utf8) else { return false }
-            return cli.events.allSatisfy { (event, _, _) in
+            return events.allSatisfy { (event, _, _) in
                 contentsContainsKimiHook(contents, event: event)
-            }
+            } && !refused.contains { contentsContainsKimiHook(contents, event: $0) }
         }
     }
 
@@ -3176,6 +3421,19 @@ struct ConfigInstaller {
             return
         }
 
+        if cli.format == .kiroAgent {
+            if cli.source == "kiro" { uninstallKiroGlobalHooks(kiroRoot: kiroRoot(for: cli), fm: fm) }
+            if parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] is [Any] {
+                removeKiroHooks(at: cli.fullPath, keepingAnEmptyList: false, fm: fm)
+                return
+            }
+        }
+
+        if cli.source == "droid", var factoryHooks = FactoryHooksFile.load(factoryDir: cli.dirPath, fm: fm) {
+            factoryHooks.removeOurEntries()
+            _ = factoryHooks.write(fm: fm)
+        }
+
         guard let root = parseJSONFile(at: cli.fullPath, fm: fm),
               var hooks = root[cli.configKey] as? [String: Any],
               let originalText = fm.contents(atPath: cli.fullPath).flatMap({ String(data: $0, encoding: .utf8) })
@@ -3195,6 +3453,261 @@ struct ConfigInstaller {
         }
     }
 
+    // MARK: - Factory: hooks.json beside settings.json
+
+    /// Droid reads hooks from settings.json's `hooks` key and from hooks.json
+    /// in the same folder (keyed by event name; while hooks.json is absent,
+    /// the legacy hooks/hooks.json), and an event hooks.json defines, even as
+    /// an empty list, replaces that event in settings.json
+    /// (docs.factory.com/reference/hooks-reference, "How sources combine").
+    /// CodeIsland's handler for such an event would never run from
+    /// settings.json, so it goes into hooks.json, beside the user's; every
+    /// other event keeps it in settings.json. Each install and repair pass
+    /// looks again. CodeIsland never creates hooks.json or an event in it,
+    /// and never removes one: either would change which of the user's
+    /// handlers run (a new hooks.json also hides the whole legacy file). It
+    /// only adds and removes its own entries.
+    struct FactoryHooksFile {
+        let path: String
+        private let originalText: String
+        private(set) var document: [String: Any]
+        private var changedEvents: [String] = []
+
+        /// The file Droid reads beside settings.json in `factoryDir`, when
+        /// there is one and it parses: an unreadable file is left alone.
+        static func load(factoryDir: String, fm: FileManager) -> FactoryHooksFile? {
+            let candidates = [factoryDir + "/hooks.json", factoryDir + "/hooks/hooks.json"]
+            guard let path = candidates.first(where: { fm.fileExists(atPath: $0) }),
+                  let text = fm.contents(atPath: path).flatMap({ String(data: $0, encoding: .utf8) }),
+                  let document = parseJSONFile(at: path, fm: fm) else { return nil }
+            return FactoryHooksFile(path: path, originalText: text, document: document)
+        }
+
+        private init(path: String, originalText: String, document: [String: Any]) {
+            self.path = path
+            self.originalText = originalText
+            self.document = document
+        }
+
+        /// Whether the file defines `event`, replacing it in settings.json.
+        func defines(_ event: String) -> Bool {
+            document[event] is [Any]
+        }
+
+        func hasOurEntry(for event: String) -> Bool {
+            (document[event] as? [Any])?.contains { ($0 as? [String: Any]).map(containsOurHook) == true } == true
+        }
+
+        /// Ours, fresh, after the user's entries for an event the file defines.
+        mutating func place(_ entry: [String: Any], for event: String) {
+            guard var entries = document[event] as? [Any] else { return }
+            entries.removeAll { ($0 as? [String: Any]).map(containsOurHook) == true }
+            entries.append(entry)
+            document[event] = entries
+            changedEvents.append(event)
+        }
+
+        /// Takes ours out of every event, which stays defined even if empty.
+        mutating func removeOurEntries() {
+            for (event, value) in document {
+                guard var entries = value as? [Any] else { continue }
+                let count = entries.count
+                entries.removeAll { ($0 as? [String: Any]).map(containsOurHook) == true }
+                guard entries.count != count else { continue }
+                document[event] = entries
+                changedEvents.append(event)
+            }
+        }
+
+        /// Writes the changed events back, keeping the rest of the text.
+        func write(fm: FileManager) -> Bool {
+            var text = originalText
+            for event in changedEvents.sorted() {
+                guard let value = document[event],
+                      let merged = JSONMinimalEditor.setTopLevelValue(in: text, key: event, value: value) else { return false }
+                text = merged
+            }
+            if isSameJSONDocument(originalText, text) { return true }
+            return ConfigPathIdentity.write(Data(text.utf8), to: path, fileManager: fm)
+        }
+    }
+
+    // MARK: - Kiro CLI: V3's hooks folder and the agent file
+
+    /// The Kiro CLI's home, ~/.kiro: its agent file's folder's parent.
+    static func kiroRoot(for cli: CLIConfig) -> String {
+        (cli.dirPath as NSString).deletingLastPathComponent
+    }
+
+    /// CodeIsland's files in the folder Kiro CLI's V3 harness, its default for
+    /// chat since 3.0, reads in every session (kiro.dev/docs/hooks.md): each
+    /// `{"version": "v1", "hooks": [{name, trigger, action, timeout}]}` with
+    /// PascalCase triggers, here with the events (and timeouts, in seconds)
+    /// each holds. V2 never reads the folder, and keeps the agent file. A
+    /// PermissionRequest hook, from Kiro CLI 3.4, has a file of its own, so
+    /// that an earlier V3 which rejects the trigger still runs the rest.
+    static func kiroGlobalHookFiles(kiroRoot: String) -> [(path: String, events: [(String, Int)])] {
+        let folder = (kiroRoot as NSString).appendingPathComponent("hooks")
+        return [
+            ((folder as NSString).appendingPathComponent("codeisland.json"), [
+                ("SessionStart", 5),
+                ("UserPromptSubmit", 5),
+                ("PreToolUse", 5),
+                ("PostToolUse", 5),
+                ("Stop", 5),
+                ("SessionEnd", 5),
+            ]),
+            ((folder as NSString).appendingPathComponent("codeisland-approvals.json"), [
+                ("PermissionRequest", 86400),
+            ]),
+        ]
+    }
+
+    @discardableResult
+    static func installKiroGlobalHooks(kiroRoot: String, fm: FileManager) -> Bool {
+        let folder = (kiroRoot as NSString).appendingPathComponent("hooks")
+        if !fm.fileExists(atPath: folder) {
+            try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        let command = kiroHookCommand(source: "kiro")
+        var ok = true
+        for file in kiroGlobalHookFiles(kiroRoot: kiroRoot) where !writeKiroHookList(
+            at: file.path, events: file.events, command: command, ownFile: true, fm: fm
+        ) {
+            ok = false
+        }
+        return ok
+    }
+
+    static func isKiroGlobalHooksInstalled(kiroRoot: String, fm: FileManager) -> Bool {
+        kiroGlobalHookFiles(kiroRoot: kiroRoot).allSatisfy { file in
+            guard let list = parseJSONFile(at: file.path, fm: fm)?["hooks"] as? [Any] else { return false }
+            return kiroHookList(list, holdsOursFor: file.events.map { $0.0 })
+        }
+    }
+
+    /// Takes CodeIsland's hooks out of its files in V3's folder. The files
+    /// stay, with anything else in them: an empty list is a valid file.
+    static func uninstallKiroGlobalHooks(kiroRoot: String, fm: FileManager) {
+        for file in kiroGlobalHookFiles(kiroRoot: kiroRoot) {
+            removeKiroHooks(at: file.path, keepingAnEmptyList: true, fm: fm)
+        }
+    }
+
+    /// The agent file once V3 has rewritten its hooks as a list
+    /// (kiro.dev/docs/cli/v3/upgrade-agent.md: every V3 launch does so,
+    /// keeping V2's camelCase events as trigger aliases): a missing one of
+    /// CodeIsland's goes back in as a list entry under that same trigger,
+    /// and the object V2 wrote is never put back over the list.
+    private static func installKiroAgentHookList(cli: CLIConfig, fm: FileManager) -> Bool {
+        writeKiroHookList(
+            at: cli.fullPath,
+            events: cli.events.map { ($0.0, $0.1) },
+            command: kiroHookCommand(source: cli.bridgeSourceOverride ?? cli.source),
+            ownFile: false,
+            fm: fm
+        )
+    }
+
+    private static func kiroHookCommand(source: String) -> String {
+        let quotedBridge = bridgeCommand.contains(" ") ? "\"\(bridgeCommand)\"" : bridgeCommand
+        return "\(quotedBridge) --source \(source)"
+    }
+
+    /// A hook as Kiro lists it. No matcher: every event, every tool.
+    private static func kiroHookDefinition(trigger: String, timeout: Int, command: String) -> [String: Any] {
+        [
+            "name": "CodeIsland \(trigger)",
+            "trigger": trigger,
+            "action": ["type": "command", "command": command] as [String: Any],
+            "timeout": timeout,
+        ]
+    }
+
+    private static func isOurKiroHook(_ element: Any) -> Bool {
+        guard let hook = element as? [String: Any] else { return false }
+        if let command = (hook["action"] as? [String: Any])?["command"] as? String {
+            return HookId.isOurs(command)
+        }
+        return (hook["command"] as? String).map(HookId.isOurs) ?? false
+    }
+
+    /// A trigger as Kiro matches it: in either case, and V2's agentSpawn
+    /// standing for SessionStart.
+    private static func kiroTriggerKey(_ trigger: String) -> String {
+        let key = trigger.lowercased()
+        return key == "agentspawn" ? "sessionstart" : key
+    }
+
+    private static func kiroHookList(_ list: [Any], holdsOursFor triggers: [String]) -> Bool {
+        triggers.allSatisfy { trigger in
+            list.contains { element in
+                guard isOurKiroHook(element),
+                      let listed = (element as? [String: Any])?["trigger"] as? String else { return false }
+                return kiroTriggerKey(listed) == kiroTriggerKey(trigger)
+            }
+        }
+    }
+
+    /// Puts CodeIsland's hooks for `events` at the end of a Kiro file's
+    /// `hooks` list, and leaves the user's hooks and the rest of the text as
+    /// they are. `ownFile`: one of CodeIsland's files in V3's folder, made
+    /// when missing and given the schema's `version` when it has none, its
+    /// hooks of CodeIsland's written afresh. In an agent file V3 has listed,
+    /// those are V3's conversion of CodeIsland's own, kept as V3 wrote them
+    /// (`install()` runs at every launch): only an event none of them holds
+    /// gets one. A file that doesn't parse, or whose `hooks` is something
+    /// else than a list, is left alone (#89).
+    private static func writeKiroHookList(
+        at path: String,
+        events: [(String, Int)],
+        command: String,
+        ownFile: Bool,
+        fm: FileManager
+    ) -> Bool {
+        let originalText = fm.contents(atPath: path).flatMap { String(data: $0, encoding: .utf8) }
+        var text = originalText ?? ""
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard ownFile else { return false }
+            text = "{}\n"
+        }
+        guard let document = parseJSONString(text),
+              document["hooks"] == nil || document["hooks"] is [Any] else { return false }
+        if ownFile, document["version"] == nil {
+            guard let withVersion = JSONMinimalEditor.setTopLevelValue(in: text, key: "version", value: "v1") else { return false }
+            text = withVersion
+        }
+        var list = document["hooks"] as? [Any] ?? []
+        var missing = events
+        if ownFile {
+            list.removeAll(where: isOurKiroHook)
+        } else {
+            missing.removeAll { kiroHookList(list, holdsOursFor: [$0.0]) }
+            if missing.isEmpty { return true }
+        }
+        list += missing.map { kiroHookDefinition(trigger: $0.0, timeout: $0.1, command: command) }
+        guard let merged = JSONMinimalEditor.setTopLevelValue(in: text, key: "hooks", value: list) else { return false }
+        if let originalText, isSameJSONDocument(originalText, merged) { return true }
+        return ConfigPathIdentity.write(Data(merged.utf8), to: path, fileManager: fm)
+    }
+
+    /// Takes CodeIsland's hooks out of a Kiro file's `hooks` list. An agent
+    /// file loses the key when nothing else is left in it, as with V2's
+    /// object; a file of V3's folder keeps the list, which it must have.
+    private static func removeKiroHooks(at path: String, keepingAnEmptyList: Bool, fm: FileManager) {
+        guard let text = fm.contents(atPath: path).flatMap({ String(data: $0, encoding: .utf8) }),
+              var list = parseJSONString(text)?["hooks"] as? [Any] else { return }
+        let count = list.count
+        list.removeAll(where: isOurKiroHook)
+        guard list.count != count else { return }
+        let merged = list.isEmpty && !keepingAnEmptyList
+            ? JSONMinimalEditor.deleteTopLevelKey(in: text, key: "hooks")
+            : JSONMinimalEditor.setTopLevelValue(in: text, key: "hooks", value: list)
+        if let merged {
+            ConfigPathIdentity.write(Data(merged.utf8), to: path, fileManager: fm)
+        }
+    }
+
     // MARK: - Cline file-based hooks
 
     private static let clineHookMarker = "codeisland-bridge --source cline"
@@ -3209,18 +3722,38 @@ struct ConfigInstaller {
         printf '{"cancel":false}'
         """
 
-    /// Cline is on this machine: the VS Code extension's storage, or Cline's
-    /// own `~/Documents/Cline` folder (it keeps Rules / Workflows there).
-    static func clinePresenceDetected(home: String = NSHomeDirectory(), fm: FileManager = .default) -> Bool {
-        fm.fileExists(atPath: home + "/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev")
+    /// Cline is on this machine: its own home `~/.cline` (the CLI, the
+    /// desktop app and, from v4, the VS Code extension keep their data
+    /// there), the VS Code extension's storage, Cline's `~/Documents/Cline`
+    /// folder (it keeps Rules / Workflows there), or Cline's desktop app
+    /// before its first start.
+    static func clinePresenceDetected(
+        home: String = NSHomeDirectory(),
+        fm: FileManager = .default,
+        desktopAppInstalled: () -> Bool = { clineDesktopAppInstalled() }
+    ) -> Bool {
+        fm.fileExists(atPath: home + "/.cline")
+            || fm.fileExists(atPath: home + "/Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev")
             || fm.fileExists(atPath: home + "/Documents/Cline")
+            || desktopAppInstalled()
+    }
+
+    /// Cline's desktop app.
+    static let clineDesktopBundleId = ClineDesktop.bundleId
+
+    static func clineDesktopAppInstalled() -> Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: clineDesktopBundleId) != nil
     }
 
     @discardableResult
     private static func installClineHooks(cli: CLIConfig, fm: FileManager) -> Bool {
         // Never create ~/Documents/Cline/Hooks for someone without Cline (same
         // presence rule as cliExists): the folder made Cline look detected.
-        guard clinePresenceDetected(home: cli.rootOverride?() ?? NSHomeDirectory(), fm: fm) else { return true }
+        // A test root stands for the whole machine: no app outside it counts.
+        let presence = cli.rootOverride.map { root in
+            clinePresenceDetected(home: root(), fm: fm, desktopAppInstalled: { false })
+        } ?? clinePresenceDetected(fm: fm)
+        guard presence else { return true }
         let hooksDir = cli.fullPath
         if !fm.fileExists(atPath: hooksDir) {
             try? fm.createDirectory(atPath: hooksDir, withIntermediateDirectories: true)
@@ -3289,6 +3822,22 @@ struct ConfigInstaller {
         if cli.format == .minimaxPlugin {
             return isMinimaxPluginInstalled(cli: cli, fm: fm)
         }
+        if cli.format == .kiroAgent {
+            if cli.source == "kiro", !isKiroGlobalHooksInstalled(kiroRoot: kiroRoot(for: cli), fm: fm) { return false }
+            if let list = parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] as? [Any] {
+                return kiroHookList(list, holdsOursFor: cli.events.map { $0.0 })
+            }
+        }
+        if cli.source == "droid", let factoryHooks = FactoryHooksFile.load(factoryDir: cli.dirPath, fm: fm) {
+            // Each handler where Droid runs it, and none left behind in
+            // settings.json for an event hooks.json took over.
+            let settingsHooks = parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] as? [String: Any] ?? [:]
+            let placed = cli.events.allSatisfy { (event, _, _) in
+                let inSettings = (settingsHooks[event] as? [[String: Any]])?.contains { containsOurHook($0) } == true
+                return factoryHooks.defines(event) ? factoryHooks.hasOurEntry(for: event) && !inSettings : inSettings
+            }
+            return placed && !hasStaleAsyncKey(settingsHooks)
+        }
 
         guard let root = parseJSONFile(at: cli.fullPath, fm: fm),
               let hooks = root[cli.configKey] as? [String: Any] else { return false }
@@ -3338,6 +3887,11 @@ struct ConfigInstaller {
     private static func shouldPreservePartialHooks(for cli: CLIConfig, fm: FileManager) -> Bool {
         // Kimi stores hooks in TOML with its own all-or-nothing detection.
         if cli.format == .kimi { return false }
+        // A Kiro agent V3 has made a list: kept as the user left it while any
+        // of ours is still in it.
+        if cli.format == .kiroAgent, let list = parseJSONFile(at: cli.fullPath, fm: fm)?[cli.configKey] as? [Any] {
+            return list.contains(where: isOurKiroHook)
+        }
         // The MiniMax plugin pack is generated whole and holds nothing but
         // ours, so any drift is repaired rather than taken as a user's edit.
         if cli.format == .minimaxPlugin { return false }
@@ -3559,6 +4113,56 @@ struct ConfigInstaller {
         // pi-only bump would force a false "needs repair" for healthy OMP installs.
         return content.contains("CodeIsland pi extension")
             && content.contains("// version: \(ompExtensionVersion)")
+    }
+
+    // MARK: - Step Code extension
+
+    /// The line `stepCodeExtensionSource(from:)` rewrites.
+    static let stepCodeExtensionSourceMarker = #"const SOURCE = "pi";"#
+    static let stepCodeExtensionSourceLine = #"const SOURCE = "stepfun";"#
+
+    /// The pi extension, labelled for Step Code. Step Code is built on pi: it
+    /// loads pi extensions from ~/.stepcode/agent/extensions and fires pi's
+    /// events (stepfun-ai/Step-Code, coding-agent's extensions/loader.ts and
+    /// types.ts), so only the source its events carry changes. nil when the
+    /// marker is not there exactly once, rather than a copy that reports pi.
+    static func stepCodeExtensionSource(from piSource: String) -> String? {
+        guard piSource.components(separatedBy: stepCodeExtensionSourceMarker).count == 2 else { return nil }
+        return piSource.replacingOccurrences(of: stepCodeExtensionSourceMarker, with: stepCodeExtensionSourceLine)
+    }
+
+    /// Writes Step Code's copy, only when ~/.stepcode/agent exists. It keeps
+    /// pi's banner and version line, so a pi bump replaces it too.
+    @discardableResult
+    static func installStepCodeExtension(
+        agentDir: String = stepCodeAgentDir,
+        extensionDir: String = stepCodeExtensionDir,
+        extensionPath: String = stepCodeExtensionPath,
+        fm: FileManager
+    ) -> Bool {
+        guard fm.fileExists(atPath: agentDir) else { return true }
+        guard let base = piExtensionSource(), let source = stepCodeExtensionSource(from: base) else { return false }
+        try? fm.createDirectory(atPath: extensionDir, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: extensionPath) { try? fm.removeItem(atPath: extensionPath) }
+        return fm.createFile(atPath: extensionPath, contents: Data(source.utf8))
+    }
+
+    static func uninstallStepCodeExtension(
+        extensionPath: String = stepCodeExtensionPath,
+        fm: FileManager
+    ) {
+        uninstallPiExtension(piExtensionPath: extensionPath, fm: fm)
+    }
+
+    /// Installed = the current pi extension, labelled for Step Code.
+    static func isStepCodeExtensionInstalled(
+        extensionPath: String = stepCodeExtensionPath,
+        fm: FileManager
+    ) -> Bool {
+        guard isPiExtensionInstalled(piExtensionPath: extensionPath, fm: fm),
+              let data = fm.contents(atPath: extensionPath)
+        else { return false }
+        return String(decoding: data, as: UTF8.self).contains(stepCodeExtensionSourceLine)
     }
 
     // MARK: - OpenClaw plugin (#235)

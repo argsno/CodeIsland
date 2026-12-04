@@ -445,12 +445,12 @@ final class FollowUpReminderController {
         case .approval:
             guard AppState.autoExpandOnPermission() else { return false }
             appState.activeSessionId = sid
-            withAnimation(NotchAnimation.open) { appState.surface = .approvalCard(sessionId: sid) }
+            withAnimation(NotchAnimation.panelOpen) { appState.surface = .approvalCard(sessionId: sid) }
             return true
         case .question:
             guard AppState.autoExpandOnQuestion() else { return false }
             appState.activeSessionId = sid
-            withAnimation(NotchAnimation.open) { appState.surface = .questionCard(sessionId: sid) }
+            withAnimation(NotchAnimation.panelOpen) { appState.surface = .questionCard(sessionId: sid) }
             return true
         case .completion:
             return false

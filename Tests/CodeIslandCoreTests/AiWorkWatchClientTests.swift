@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 @testable import CodeIslandCore
 
 final class AiWorkWatchClientTests: XCTestCase {
@@ -155,6 +156,159 @@ final class AiWorkWatchClientTests: XCTestCase {
             homeDirectory: "/Users/test"
         )
         XCTAssertEqual(fallback, "/Users/test/.agentix")
+    }
+
+    /// AiWork's global distribution (`aiworkcli`) keeps its state in
+    /// ~/.agentix-global (install-aiwork.sh `default_user_state_dir`).
+    func testDefaultStateDirsIncludeTheGlobalDistributions() {
+        XCTAssertEqual(
+            AiWorkWatchClient.defaultStateDirs(environment: [:], homeDirectory: "/Users/test"),
+            ["/Users/test/.agentix", "/Users/test/.agentix-global"]
+        )
+        XCTAssertEqual(
+            AiWorkWatchClient.defaultStateDirs(
+                environment: ["AGENTIX_STATE_DIR": "/tmp/custom-agentix"],
+                homeDirectory: "/Users/test"
+            ),
+            ["/tmp/custom-agentix", "/Users/test/.agentix-global"]
+        )
+        XCTAssertEqual(
+            AiWorkWatchClient.defaultStateDirs(
+                environment: ["AGENTIX_STATE_DIR": "/Users/test/.agentix-global"],
+                homeDirectory: "/Users/test"
+            ),
+            ["/Users/test/.agentix-global"]
+        )
+    }
+
+    /// Daemons are found under every state dir; an agent name already found
+    /// under an earlier one hides the same name under a later one.
+    func testDiscoverReadyDaemonsAcrossStateDirs() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("agentix-dirs-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+        let primary = base.appendingPathComponent(".agentix").path
+        let global = base.appendingPathComponent(".agentix-global").path
+        let when = Date(timeIntervalSince1970: 1_780_000_000)
+        try readyDaemon(primary, "coder", readyAt: when)
+        try readyDaemon(global, "coder", readyAt: when)
+        try readyDaemon(global, "claw", readyAt: when)
+
+        let found = AiWorkWatchClient.discoverReadyDaemons(stateDirs: [primary, global], fileManager: fm, isListening: { _ in false })
+        XCTAssertEqual(found.map(\.agentId), ["coder", "claw"])
+        XCTAssertEqual(found.map(\.socketPath), [primary + "/run/coder/agent.sock", global + "/run/claw/agent.sock"], "a tie keeps the earlier directory")
+
+        let globalOnly = AiWorkWatchClient.discoverReadyDaemons(
+            stateDirs: [base.appendingPathComponent("missing").path, global],
+            fileManager: fm
+        )
+        XCTAssertEqual(globalOnly.map(\.agentId), ["claw", "coder"])
+        XCTAssertEqual(AiWorkWatchClient.discoverReadyDaemons(stateDir: primary, fileManager: fm).map(\.agentId), ["coder"])
+    }
+
+    /// A daemon a distribution left under its directory doesn't hide the
+    /// live one of the same name: the one that became ready last wins, and
+    /// one that takes a connection wins over one that doesn't.
+    func testANameFoundTwiceGoesToTheLiveDaemon() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("agentix-live-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+        let primary = base.appendingPathComponent(".agentix").path
+        let global = base.appendingPathComponent(".agentix-global").path
+        let primarySocket = primary + "/run/coder/agent.sock"
+        let globalSocket = global + "/run/coder/agent.sock"
+        let earlier = Date(timeIntervalSince1970: 1_780_000_000)
+        let later = earlier.addingTimeInterval(3600)
+        try readyDaemon(primary, "coder", readyAt: earlier)
+        try readyDaemon(global, "coder", readyAt: later)
+        func chosen(listening: Set<String>) -> String? {
+            AiWorkWatchClient.discoverReadyDaemons(
+                stateDirs: [primary, global], fileManager: fm, isListening: { listening.contains($0) }
+            ).first?.socketPath
+        }
+
+        XCTAssertEqual(chosen(listening: []), globalSocket, "ready last")
+        XCTAssertEqual(chosen(listening: [primarySocket, globalSocket]), globalSocket)
+        XCTAssertEqual(chosen(listening: [primarySocket]), primarySocket, "the one that listens")
+        XCTAssertEqual(chosen(listening: [globalSocket]), globalSocket)
+
+        try fm.setAttributes([.modificationDate: later.addingTimeInterval(3600)], ofItemAtPath: primary + "/run/coder/agent.ready")
+        XCTAssertEqual(chosen(listening: []), primarySocket)
+        XCTAssertEqual(chosen(listening: [globalSocket]), globalSocket)
+    }
+
+    func testASocketTakesAConnectionOnlyWhileItsDaemonListens() throws {
+        // A short path: a Unix socket's fits in 104 bytes.
+        let path = "/tmp/ci-agentix-\(getpid())-\(UInt32.random(in: 0...UInt32.max)).sock"
+        defer { unlink(path) }
+        let server = socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = path.utf8CString
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: bytes.count) { dest in
+                for (i, b) in bytes.enumerated() { dest[i] = b }
+            }
+        }
+        let bound = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(server, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        XCTAssertEqual(bound, 0)
+        XCTAssertEqual(listen(server, 4), 0)
+        XCTAssertTrue(AiWorkWatchClient.socketAcceptsConnections(path))
+
+        close(server)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path), "a stopped daemon leaves its socket file")
+        XCTAssertFalse(AiWorkWatchClient.socketAcceptsConnections(path))
+        XCTAssertFalse(AiWorkWatchClient.socketAcceptsConnections(path + ".missing"))
+    }
+
+    /// Discovery runs every 3 s. A name a client already follows is not
+    /// probed: its sockets get no connection, and it keeps the client's.
+    func testAWatchedDaemonIsNotProbedAgain() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("agentix-watched-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+        let primary = base.appendingPathComponent(".agentix").path
+        let global = base.appendingPathComponent(".agentix-global").path
+        let ready = Date(timeIntervalSince1970: 1_780_000_000)
+        for dir in [primary, global] {
+            try readyDaemon(dir, "coder", readyAt: ready)
+            try readyDaemon(dir, "writer", readyAt: ready)
+        }
+        let coder = (primary: primary + "/run/coder/agent.sock", global: global + "/run/coder/agent.sock")
+        let writer = (primary: primary + "/run/writer/agent.sock", global: global + "/run/writer/agent.sock")
+        var probed: [String] = []
+        func discover(watched: [String: String]) -> [String: String] {
+            let found = AiWorkWatchClient.discoverReadyDaemons(
+                stateDirs: [primary, global], fileManager: fm,
+                isListening: { probed.append($0); return $0.hasPrefix(global) },
+                watched: watched
+            )
+            return Dictionary(uniqueKeysWithValues: found.map { ($0.agentId, $0.socketPath) })
+        }
+
+        XCTAssertEqual(discover(watched: [:]), ["coder": coder.global, "writer": writer.global])
+        XCTAssertEqual(Set(probed), [coder.primary, coder.global, writer.primary, writer.global])
+
+        probed = []
+        XCTAssertEqual(discover(watched: ["coder": coder.primary]), ["coder": coder.primary, "writer": writer.global])
+        XCTAssertEqual(Set(probed), [writer.primary, writer.global], "only the name no client follows")
+
+        probed = []
+        let gone = discover(watched: ["coder": base.path + "/gone/agent.sock", "writer": writer.global])
+        XCTAssertEqual(gone, ["coder": coder.primary, "writer": writer.global], "a socket no longer found: the earlier directory's")
+        XCTAssertEqual(probed, [])
+    }
+
+    private func readyDaemon(_ stateDir: String, _ agent: String, readyAt: Date) throws {
+        let fm = FileManager.default
+        let dir = stateDir + "/run/" + agent
+        try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try Data().write(to: URL(fileURLWithPath: dir + "/agent.sock"))
+        try Data("1".utf8).write(to: URL(fileURLWithPath: dir + "/agent.ready"))
+        try fm.setAttributes([.modificationDate: readyAt], ofItemAtPath: dir + "/agent.ready")
     }
 
     // Socket round trips (unary RPC, agent.stats parsing, hung/closing daemons)

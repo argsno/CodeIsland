@@ -10,6 +10,10 @@ struct TerminalActivator {
     /// terminal of its own. Sessions from it carry source `dsh`.
     static let deepSeekHarnessBundleId = "com.deepseek.dsh"
 
+    /// The Factory App, whose sessions carry source `droid` like the Droid
+    /// CLI's (the Homebrew factory cask's zap list, 1.25.0).
+    static let factoryAppBundleId = "ai.factory.desktop"
+
     /// True for a DeepSeek Harness desktop session: a `dsh` session that names
     /// the app's bundle, or that names no terminal at all. The dsh-island plugin
     /// writes DSH's events to the socket itself, with no `_term_bundle`,
@@ -83,12 +87,19 @@ struct TerminalActivator {
         // cask; TraeCode CN 3.3.104 Info.plist), not the international Trae.app.
         "traecn": "cn.trae.app",
         "qoder": "com.qoder.ide",
-        "droid": "com.factory.app",
+        // QoderWork is an app only: no terminal session to steal a jump from.
+        "qoderwork": "com.qoder.work",
+        // Factory is deliberately absent, as Codex is: `droid` is the Droid
+        // CLI's source too, and a running Factory app must not take a terminal
+        // session's jump. The app's own sessions carry its bundle id
+        // (nativeAppBundles); desktopAppBundleId(forSource:) names it.
         "codebuddy": "com.tencent.codebuddy",
-        "codybuddycn": "com.tencent.codebuddy.cn",
-        "stepfun": "com.stepfun.app",
+        "codybuddycn": "com.tencent.codebuddycn",
+        // Step Code is left out, as Codex is: its `step` CLI runs in
+        // terminals, and a running StepCode.app must not take their jumps.
+        // Its desktop sessions carry the app's bundle id (nativeAppBundles).
         "opencode": "ai.opencode.desktop",
-        "workbuddy": "com.workbuddy.workbuddy",
+        "workbuddy": "com.tencent.workbuddy.mac",
         // AiWork GUI only. `aiwork-cli` is deliberately absent: a TUI session runs
         // in a terminal, so it must fall through to terminal tab-matching instead
         // of raising — or launching — the IDE.
@@ -96,31 +107,67 @@ struct TerminalActivator {
     ]
 
     /// The source's desktop app for a caller with no session to route, such as
-    /// Buddy's focus button when no card of that agent exists. Codex is kept
-    /// out of the map above so a running Codex.app can't steal a CLI session's
-    /// jump; with no session there is no jump to steal.
-    static func desktopAppBundleId(forSource source: String) -> String? {
+    /// Buddy's focus button when no card of that agent exists. Codex and Step
+    /// Code are kept out of the map above so a running Codex.app or
+    /// StepCode.app can't steal a CLI session's jump; with no session there is
+    /// no jump to steal. WorkBuddy is two apps (`workBuddyEditionBundleIds`):
+    /// the one that is open, else the one that is installed, WorkBuddy first.
+    static func desktopAppBundleId(
+        forSource source: String,
+        isRunning: (String) -> Bool = { bundleId in
+            NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleId }
+        },
+        isInstalled: (String) -> Bool = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+    ) -> String? {
         if source == "dsh" { return deepSeekHarnessBundleId }
+        if source == "stepfun" { return "com.stepfun.stepcode" }
+        if source == "droid" { return factoryAppBundleId }
+        if source == "workbuddy" {
+            let editions = workBuddyEditionBundleIds
+            return editions.first(where: isRunning) ?? editions.first(where: isInstalled) ?? editions[0]
+        }
         return sourceToNativeAppBundleId[source] ?? (source == "codex" ? AppState.codexAppBundleId : nil)
     }
+
+    /// WorkBuddy (workbuddy.cn) and WorkBuddy AI (workbuddy.ai): separate
+    /// installs of one app, whose sessions both report `workbuddy` (5.11
+    /// Info.plist). A session carries its app's bundle id; Buddy's focus
+    /// button, with no session, picks one of these.
+    static let workBuddyEditionBundleIds = ["com.tencent.workbuddy.mac", "com.workbuddy.workbuddy-ai"]
 
     /// Bundle IDs of apps that have both APP and CLI modes.
     /// When termBundleId matches, bring that app to front;
     /// otherwise fall through to terminal tab-matching.
-    private static let nativeAppBundles: [String: String] = [
-        "com.openai.codex": "Codex",
+    static let nativeAppBundles: [String: String] = [
+        // Codex's desktop app, named ChatGPT since 2026-07-09.
+        "com.openai.codex": "ChatGPT",
         GeminiDesktop.bundleID: "Gemini",
-        "com.todesktop.230313mzl4w4u92": "Cursor",
-        "com.trae.app": "Trae",
-        "cn.trae.app": "Trae CN",
+        // Google Antigravity's agent app and, since Antigravity 2.0, its editor.
+        "com.google.antigravity": "Antigravity",
+        "com.google.antigravity-ide": "Antigravity IDE",
+        "com.todesktop.230313mzl4w4u92": "Grok Build",
+        "com.trae.app": "TRAE",
+        "cn.trae.app": "TRAE CN",
         "com.qoder.ide": "Qoder IDE",
         "com.qoder.app": "Qoder",
         "com.qodercn.app": "Qoder CN",
+        "com.aliyun.lingma.ide": "Qoder CN IDE",
+        "com.qoder.work": "QoderWork",
+        // Factory App; com.electron.factory before it, com.factory.app kept
+        // for sessions saved with it.
+        factoryAppBundleId: "Factory",
+        "com.electron.factory": "Factory",
         "com.factory.app": "Factory",
         "com.tencent.codebuddy": "CodeBuddy",
-        "com.tencent.codebuddy.cn": "CodyBuddyCN",
-        "com.stepfun.app": "StepFun",
+        "com.tencent.codebuddycn": "CodeBuddy CN",
+        "com.tencent.codebuddy.cn": "CodeBuddy CN",
+        "com.stepfun.stepcode": "Step Code",
+        "com.stepfun.app": "Step Code",
         "ai.opencode.desktop": "OpenCode",
+        "ai.opencode.desktop.beta": "OpenCode Beta",
+        "ai.opencode.desktop.dev": "OpenCode Dev",
+        "com.tencent.workbuddy.mac": "WorkBuddy",
+        "com.workbuddy.workbuddy-ai": "WorkBuddy AI",
         "com.workbuddy.workbuddy": "WorkBuddy",
         "com.alipay.dtcoder.ide": "AiWork",
         // Xiaomi MiMo desktop, mainland and overseas editions. Like Claude
@@ -140,6 +187,24 @@ struct TerminalActivator {
         // keeps its terminal jump; the early `dsh` branch in `activate`
         // (isDeepSeekHarnessDesktopSession) handles the desktop app.
         deepSeekHarnessBundleId: "DeepSeek Harness",
+        "ai.openclaw.mac": "OpenClaw",
+        "com.nousresearch.hermes": "Hermes",
+        "com.nousresearch.hermes-light": "Hermes Light",
+        "com.nousresearch.hermes-bundled": "Hermes Agent",
+        "com.nousresearch.hermes-canary": "Hermes Canary",
+        "com.nousresearch.hermes-light-canary": "Hermes Light Canary",
+        "com.nousresearch.hermes-bundled-canary": "Hermes Agent Canary",
+        "com.alibaba.qwen-code": "Qwen Code Desktop",
+        "com.kimi.code.desktop": "Kimi Code",
+        "com.kimi.code.desktop.preview": "Kimi Code Preview",
+        "com.kimi.code.desktop.canary": "Kimi Code Canary",
+        "dev.zcode.app": "ZCode",
+        "dev.zcode.app.preview": "ZCode Preview",
+        // Cline's desktop app. Like Factory, deliberately NOT in
+        // sourceToNativeAppBundleId: `cline` is its CLI's source too. Only a
+        // card Cline's session store names the app's carries this id; a
+        // hook's is the Hub's, whichever client started it (ClineDesktop).
+        ClineDesktop.bundleId: "Cline",
     ]
 
     static func activate(
@@ -482,29 +547,50 @@ struct TerminalActivator {
     private static func resolveHostClientBundleId(for session: SessionSnapshot) -> String? {
         guard let pid = session.cliPid, pid > 0 else { return nil }
 
+        // Snapshot once; match by processIdentifier while walking up the tree.
+        let regularApps = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && $0.bundleIdentifier != nil
+        }
+        return hostClientBundleId(
+            startingAt: pid,
+            appBundleId: { candidate in
+                regularApps.first(where: { $0.processIdentifier == candidate })?.bundleIdentifier
+            },
+            parentOf: { parentPID(of: $0) }
+        )
+    }
+
+    /// `resolveHostClientBundleId`'s walk up from `pid`: `appBundleId` names
+    /// the regular app a process is, if it is one, and `parentOf` its parent.
+    static func hostClientBundleId(
+        startingAt pid: pid_t,
+        appBundleId: (pid_t) -> String?,
+        parentOf: (pid_t) -> pid_t?
+    ) -> String? {
         // Bundle IDs that must NEVER be treated as a "host client": known terminals
         // (handled by tab/window-level switching further down) and agent-native desktop
         // apps (handled by the nativeAppBundles / sourceToNativeAppBundleId branches).
         var excluded = Set(knownTerminals.map { $0.bundleId })
         excluded.formUnion(nativeAppBundles.keys)
         excluded.formUnion(sourceToNativeAppBundleId.values)
-
-        // Snapshot once; match by processIdentifier while walking up the tree.
-        let regularApps = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && $0.bundleIdentifier != nil
-        }
+        // Except Cline's app. An agent's app is left out because its own cards
+        // carry its id, and the nativeAppBundles branch raised the app for
+        // them. A `cline` CLI run in the app's terminal panel carries none, by
+        // design: a Cline hook's id is the Hub's and never goes on a card
+        // (ClineDesktop). Cline.app is that CLI's host; left out, the click
+        // went on to whatever terminal was running, or opened Terminal. A card
+        // that carries the id never gets here: that branch returned for it.
+        excluded.remove(ClineDesktop.bundleId)
 
         var current = pid
         var seen = Set<pid_t>()
         for _ in 0..<32 {
             guard current > 1, !seen.contains(current) else { break }
             seen.insert(current)
-            if let app = regularApps.first(where: { $0.processIdentifier == current }),
-               let bid = app.bundleIdentifier,
-               !excluded.contains(bid) {
+            if let bid = appBundleId(current), !excluded.contains(bid) {
                 return bid
             }
-            guard let ppid = parentPID(of: current), ppid > 1 else { break }
+            guard let ppid = parentOf(current), ppid > 1 else { break }
             current = ppid
         }
         return nil

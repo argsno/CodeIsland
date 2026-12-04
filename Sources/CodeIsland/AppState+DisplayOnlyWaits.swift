@@ -127,17 +127,50 @@ extension AppState {
     /// source's approvals: its hooks have no PermissionRequest, so nothing
     /// queues the request or rings for it, and the prompt's
     /// `Notification(permission_prompt)` races nothing. Grok CLI, whose
-    /// hooks CodeIsland installs without one (GrokHookForwardingPolicy).
+    /// hooks CodeIsland installs without one (GrokHookForwardingPolicy), and
+    /// Copilot CLI, whose `permissionRequest` it doesn't install
+    /// (ConfigInstaller's Copilot entry says why).
     nonisolated static func permissionPromptIsTheOnlySignal(source: String?) -> Bool {
-        SessionSnapshot.normalizedSupportedSource(source) == "grok"
-            && !GrokHookForwardingPolicy.managedHookEvents.contains("PermissionRequest")
+        switch SessionSnapshot.normalizedSupportedSource(source) {
+        case "grok": return !GrokHookForwardingPolicy.managedHookEvents.contains("PermissionRequest")
+        case "copilot": return true
+        default: return false
+        }
     }
 
-    /// A hook event's own account of a terminal permission prompt: the
-    /// `Notification(permission_prompt)` text ("Claude needs your permission
-    /// to use Bash"). The tool fields on the card may still describe the step
-    /// before it.
+    /// Whether the island hears of a terminal prompt only through this hook,
+    /// so the wait it opens pushes and rings as the request it is: a
+    /// PermissionRequest that only reports the prompt (Kimi Code), or a
+    /// `Notification(permission_prompt)` from a source whose approvals have
+    /// no hook of their own (`permissionPromptIsTheOnlySignal(source:)`).
+    nonisolated static func promptIsTheOnlySignal(_ event: HookEvent, source: String?) -> Bool {
+        DisplayOnlyWait.reportsPrompt(event) || permissionPromptIsTheOnlySignal(source: source)
+    }
+
+    /// Whether Copilot CLI's `permission_prompt` is a prompt on the user's
+    /// screen (`CopilotPermissionPrompt`): its session is in a turn — not
+    /// stopped, which a notification Copilot delivers late would find — and
+    /// runs on a Copilot that no longer sends one for a request nobody was
+    /// asked about. Otherwise the island neither shows nor rings for it.
+    func admitsCopilotPermissionPrompt(sessionId: String) -> Bool {
+        switch sessions[sessionId]?.status {
+        case .processing?, .running?, .waitingApproval?: break
+        default: return false
+        }
+        guard let version = copilotSessionVersion(sessionId) else { return false }
+        return CopilotPermissionPrompt.isReliable(version: version)
+    }
+
+    /// A hook event's own account of a terminal permission prompt: the tool
+    /// call a PermissionRequest that only reports the prompt asks about (Kimi
+    /// Code), or the `Notification(permission_prompt)` text ("Claude needs
+    /// your permission to use Bash"), where the tool fields on the card may
+    /// still describe the step before it.
     nonisolated static func displayOnlyWaitAsk(forHookEvent event: HookEvent, normalizedEventName: String) -> PushContent? {
+        if DisplayOnlyWait.reportsPrompt(event) {
+            let approval = DisplayOnlyWait.ReportedApproval(event: event)
+            return .permission(tool: approval.tool, detail: approval.detail)
+        }
         guard normalizedEventName == "Notification",
               notificationKind(from: event) == "permission_prompt" else { return nil }
         let message = ["message", "text", "summary"].lazy
