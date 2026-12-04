@@ -37,6 +37,10 @@ struct PersistedSession: Codable {
     let herdrPaneId: String?
     let herdrSocketPath: String?
     let herdrBinaryPath: String?
+    // Herdr's desktop app: the herdr-core terminal the pane runs in, so a click
+    // still shows that pane after an app restart.
+    var hcTerminalId: String? = nil
+    var hcTerminalSocket: String? = nil
     let cliPid: Int32?
     let cliStartTime: Date?
     let startTime: Date
@@ -175,6 +179,8 @@ enum SessionPersistence {
                 herdrPaneId: s.herdrPaneId,
                 herdrSocketPath: s.herdrSocketPath,
                 herdrBinaryPath: s.herdrBinaryPath,
+                hcTerminalId: s.hcTerminalId,
+                hcTerminalSocket: s.hcTerminalSocket,
                 cliPid: s.cliPid,
                 cliStartTime: s.cliStartTime,
                 startTime: s.startTime,

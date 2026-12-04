@@ -17,6 +17,7 @@ import CodeIslandCore
 /// - WezTerm: CLI pane query by TTY/CWD
 /// - Kaku: same shape as WezTerm (it's a fork)
 /// - Rex: active window's focused block via the Rex CLI
+/// - Herdr's app: the space and tab on screen, via `herdr-app ls`
 /// - Zellij: active pane id via `zellij action list-panes --json`
 /// - kitty: CLI window query by ID, over the instance's remote-control socket
 /// - tmux: active pane match
@@ -114,6 +115,12 @@ struct TerminalVisibilityDetector {
         guard let frontApp = NSWorkspace.shared.frontmostApplication else { return false }
         let frontBundleId = frontApp.bundleIdentifier?.lowercased() ?? ""
 
+        // Herdr's app is the terminal for its panes; nothing in their env says
+        // so, and their TERM_PROGRAM is libghostty's.
+        if session.hasHerdrAppRoute {
+            return frontBundleId == HerdrAppController.bundleId
+        }
+
         if isGhosttySessionVisibleInAnyWindow(session) {
             return true
         }
@@ -178,6 +185,13 @@ struct TerminalVisibilityDetector {
         // for any app-level "do not disturb while focused" heuristic.
         if session.isIDETerminal {
             return true
+        }
+
+        // Herdr's app shows herdr-core's terminals; a pane the window is not
+        // showing is not visible, whatever runs inside it (tmux, zellij).
+        if session.hasHerdrAppRoute {
+            guard let terminal = session.hcTerminalId,
+                  HerdrAppController.isShowing(terminalId: terminal) else { return false }
         }
 
         // Zellij multiplexer takes priority: it nests inside another terminal, so its pane

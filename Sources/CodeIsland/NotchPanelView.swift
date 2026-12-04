@@ -6077,7 +6077,10 @@ private struct TerminalBadge: View {
            let icon = cliIcon(source: src, size: 13) {
             return icon
         }
-        let bid = session.termBundleId ?? Self.sourceBundleIds[session.mascotSource]
+        // Herdr's app is the terminal, though its panes carry no bundle id.
+        let bid = session.hasHerdrAppRoute
+            ? HerdrAppController.bundleId
+            : (session.termBundleId ?? Self.sourceBundleIds[session.mascotSource])
         guard let bid else { return nil }
         if let cached = Self.termIconCache[bid] { return cached }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) else { return nil }

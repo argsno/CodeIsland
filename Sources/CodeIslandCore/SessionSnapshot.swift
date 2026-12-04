@@ -190,6 +190,11 @@ public struct SessionSnapshot: Equatable, Sendable {
     public var herdrPaneId: String?       // Herdr pane identifier (wN:pN)
     public var herdrSocketPath: String?   // Owning Herdr server socket
     public var herdrBinaryPath: String?   // Herdr executable captured from pane env
+    /// Herdr's desktop app (`dev.herdr.app`) is a terminal of its own: its
+    /// panes live in `herdr-core` (`hc`), and the pane's env names the
+    /// terminal it belongs to, not a Herdr CLI pane.
+    public var hcTerminalId: String?      // herdr-core terminal address (HC_TERMINAL_ID)
+    public var hcTerminalSocket: String?  // Owning herdr-core socket (HC_TERMINAL_SOCKET)
     public var rexBlockId: String?        // Rex pane id (REX_BLOCK), e.g. block:<uuid>
     public var rexServer: String?         // Rex server address (REX_SERVER) that owns the pane
     public var rexBinDir: String?         // Directory holding the Rex CLI from the pane env
@@ -1154,6 +1159,20 @@ public struct SessionSnapshot: Equatable, Sendable {
         return nil
     }
 
+    /// Whether the card names a pane of Herdr's desktop app. Needs both halves
+    /// for the same reason `hasHerdrRoute` does: a terminal address is only
+    /// unique per herdr-core, so it means nothing without the socket it
+    /// belongs to.
+    public var hasHerdrAppRoute: Bool {
+        guard !isRemote,
+              let terminal = hcTerminalId?.trimmingCharacters(in: .whitespacesAndNewlines), !terminal.isEmpty,
+              let socket = hcTerminalSocket?.trimmingCharacters(in: .whitespacesAndNewlines),
+              socket.hasPrefix("/") else {
+            return false
+        }
+        return true
+    }
+
     /// Herdr routing needs both halves: a pane id aimed at the wrong server is
     /// worse than no routing at all, so an incomplete pair is treated as absent.
     public var hasHerdrRoute: Bool {
@@ -1173,6 +1192,9 @@ public struct SessionSnapshot: Equatable, Sendable {
         // AiWork (formerly DTCoder): badge names match Hooks settings.
         if source == "aiwork" { return "AiWork" }
         if source == "aiwork-cli" { return "AiWork CLI" }
+        // Herdr's app is the terminal, though its panes report libghostty's
+        // TERM_PROGRAM=ghostty and carry no bundle id of their own.
+        if hasHerdrAppRoute { return "Herdr" }
         // If termBundleId is a known app, show app name (APP mode)
         if let bid = termBundleId, let name = Self.appBundleNames[bid] {
             return name
@@ -1920,6 +1942,7 @@ private func applyHookEvent(
             sessions[sessionId]?.ternWindowKey = ternWindowKey
         }
         applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event)
+        applyHerdrAppRoute(into: &sessions, sessionId: sessionId, event: event)
         applyRexRoute(into: &sessions, sessionId: sessionId, event: event)
         if let supersetWs = event.rawJSON["_superset_workspace_id"] as? String, !supersetWs.isEmpty {
             sessions[sessionId]?.supersetWorkspaceId = supersetWs
@@ -2215,6 +2238,18 @@ private func applyEnvMetadata(
        let worktree = env["ORCA_WORKTREE_ID"], !worktree.isEmpty {
         sessions[sessionId]?.orcaWorktreeId = worktree
     }
+    // The address belongs to the herdr-core on the hook's own machine, which
+    // this Mac's app cannot be asked about (applyHerdrAppRoute).
+    if SubsessionRouter.remoteHostId(in: event.rawJSON) == nil {
+        if sessions[sessionId]?.hcTerminalId == nil,
+           let terminal = env["HC_TERMINAL_ID"], !terminal.isEmpty {
+            sessions[sessionId]?.hcTerminalId = terminal
+        }
+        if sessions[sessionId]?.hcTerminalSocket == nil,
+           let socket = env["HC_TERMINAL_SOCKET"], !socket.isEmpty {
+            sessions[sessionId]?.hcTerminalSocket = socket
+        }
+    }
     if sessions[sessionId]?.claudeDesktopSessionId == nil,
        let host = env[ClaudeDesktopCodeSession.hostSessionEnvKey],
        ClaudeDesktopCodeSession.isValidHostSessionId(host) {
@@ -2289,6 +2324,7 @@ public func fillMissingParentMetadataFromSubagentEvent(
     applyHookProcessId(into: &sessions, sessionId: sessionId, event: event, fillingOnly: true)
 
     applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event, fillingOnly: true)
+    applyHerdrAppRoute(into: &sessions, sessionId: sessionId, event: event, fillingOnly: true)
     applyRexRoute(into: &sessions, sessionId: sessionId, event: event, fillingOnly: true)
     // A subagent runs inside the parent's CLI, so it carries the same id.
     if sessions[sessionId]?.claudeDesktopSessionId == nil,
@@ -2329,6 +2365,27 @@ private func applyHerdrRoute(
     if let binary = event.rawJSON["_herdr_bin_path"] as? String, !binary.isEmpty,
        !fillingOnly || sessions[sessionId]?.herdrBinaryPath == nil {
         sessions[sessionId]?.herdrBinaryPath = binary
+    }
+}
+
+/// Records the Herdr app pane a hook's agent runs in (`_hc_*`, from the
+/// pane's env). Same rules as `applyHerdrRoute`: `fillingOnly` keeps what the
+/// card already has, and a remote hook's pane is never stored — its address
+/// belongs to the herdr-core on its own host.
+private func applyHerdrAppRoute(
+    into sessions: inout [String: SessionSnapshot],
+    sessionId: String,
+    event: HookEvent,
+    fillingOnly: Bool = false
+) {
+    guard SubsessionRouter.remoteHostId(in: event.rawJSON) == nil else { return }
+    if let terminal = event.rawJSON["_hc_terminal_id"] as? String, !terminal.isEmpty,
+       !fillingOnly || sessions[sessionId]?.hcTerminalId == nil {
+        sessions[sessionId]?.hcTerminalId = terminal
+    }
+    if let socket = event.rawJSON["_hc_terminal_socket"] as? String, !socket.isEmpty,
+       !fillingOnly || sessions[sessionId]?.hcTerminalSocket == nil {
+        sessions[sessionId]?.hcTerminalSocket = socket
     }
 }
 
@@ -2563,6 +2620,7 @@ public func extractMetadata(into sessions: inout [String: SessionSnapshot], sess
         sessions[sessionId]?.ternWindowKey = ternWindowKey
     }
     applyHerdrRoute(into: &sessions, sessionId: sessionId, event: event)
+    applyHerdrAppRoute(into: &sessions, sessionId: sessionId, event: event)
     // Superset workspace / pane (injected by bridge from SUPERSET_* env vars). Presence routes
     // activation to com.superset.desktop instead of the spoofed kitty TERM_PROGRAM. (#213)
     if let supersetWs = event.rawJSON["_superset_workspace_id"] as? String, !supersetWs.isEmpty {

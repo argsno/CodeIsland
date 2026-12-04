@@ -1,5 +1,5 @@
 // CodeIsland pi extension
-// version: v11
+// version: v12
 
 /**
  * @fileoverview CodeIsland Integration Extension.
@@ -191,6 +191,10 @@ const ENV_KEYS = [
   "HERDR_PANE_ID",
   "HERDR_SOCKET_PATH",
   "HERDR_BIN_PATH",
+  // Herdr's desktop app runs its panes in herdr-core: the terminal address
+  // and the core's socket are what a click needs to reach the right pane.
+  "HC_TERMINAL_ID",
+  "HC_TERMINAL_SOCKET",
   "REX_BLOCK",
   "REX_SERVER",
   "REX_BIN_DIR",

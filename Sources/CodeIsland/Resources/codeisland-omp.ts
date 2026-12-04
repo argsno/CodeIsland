@@ -1,5 +1,5 @@
 // CodeIsland pi extension
-// version: v14
+// version: v15
 // OMP-compatible install
 
 /**
@@ -143,6 +143,9 @@ const ENV_KEYS = [
   "HERDR_PANE_ID",
   "HERDR_SOCKET_PATH",
   "HERDR_BIN_PATH",
+  // Herdr's desktop app (herdr-core) names the terminal a pane runs in.
+  "HC_TERMINAL_ID",
+  "HC_TERMINAL_SOCKET",
   "REX_BLOCK",
   "REX_SERVER",
   "REX_BIN_DIR",

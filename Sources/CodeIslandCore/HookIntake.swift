@@ -184,6 +184,10 @@ public struct HookIntake {
         "WEZTERM_PANE",
         "TERN_PANE", "TERN_WINDOW_KEY",
         "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH",
+        // Herdr's desktop app runs its panes in herdr-core (`hc`): the pane's
+        // env names that core's terminal address and socket, and says nothing
+        // about the window showing it.
+        "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET",
         // Rex exports these to every terminal it opens. REX_BLOCK names the pane
         // to focus, REX_SERVER the server to reach (also on remote hosts), and
         // REX_BIN_DIR the CLI shipped with the app, which is not on PATH for a
@@ -830,6 +834,14 @@ public struct HookIntake {
             if let binary = env["HERDR_BIN_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines), !binary.isEmpty {
                 json["_herdr_bin_path"] = binary
             }
+        }
+
+        // Herdr's desktop app (herdr-core) names the terminal it runs a pane in.
+        // The address alone is unique only per core, so the pair is required.
+        if let terminal = env["HC_TERMINAL_ID"]?.trimmingCharacters(in: .whitespacesAndNewlines), !terminal.isEmpty,
+           let socket = env["HC_TERMINAL_SOCKET"]?.trimmingCharacters(in: .whitespacesAndNewlines), !socket.isEmpty {
+            json["_hc_terminal_id"] = terminal
+            json["_hc_terminal_socket"] = socket
         }
 
         // Superset (Electron agent-orchestration terminal) — TERM_PROGRAM is spoofed to "kitty"

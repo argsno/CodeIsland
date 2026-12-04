@@ -357,6 +357,100 @@ final class MultiplexerEnvCaptureTests: XCTestCase {
         XCTAssertEqual(sessions["parent"]?.herdrBinaryPath, "/tmp/herdr")
     }
 
+    // MARK: - Herdr's app (herdr-core)
+
+    func testSessionStartCapturesTheHerdrAppPaneFromTheEnvironment() {
+        // A pane of Herdr's app: libghostty's TERM_PROGRAM, no bundle id, and
+        // herdr-core's terminal address in HC_*.
+        let event = makeEvent([
+            "hook_event_name": "SessionStart",
+            "session_id": "sess-hc",
+            "_env": [
+                "TERM_PROGRAM": "ghostty",
+                "HC_TERMINAL_ID": "t2",
+                "HC_TERMINAL_SOCKET": "/Users/me/.local/state/herdr-core/default/default.sock",
+            ],
+        ])
+
+        var sessions: [String: SessionSnapshot] = [:]
+        _ = reduceEvent(sessions: &sessions, event: event, maxHistory: 100)
+
+        XCTAssertEqual(sessions["sess-hc"]?.hcTerminalId, "t2")
+        XCTAssertEqual(sessions["sess-hc"]?.hcTerminalSocket,
+                       "/Users/me/.local/state/herdr-core/default/default.sock")
+        XCTAssertTrue(sessions["sess-hc"]?.hasHerdrAppRoute == true)
+        // The app is the terminal; it is not a multiplexer layered on one.
+        XCTAssertEqual(sessions["sess-hc"]?.terminalName, "Herdr")
+        XCTAssertNil(sessions["sess-hc"]?.multiplexerLabel)
+    }
+
+    func testNonSessionStartEventCapturesTheHerdrAppPane() {
+        let event = makeEvent([
+            "hook_event_name": "PostToolUse",
+            "session_id": "sess-hc-late",
+            "_hc_terminal_id": "t7",
+            "_hc_terminal_socket": "/tmp/herdr-core.sock",
+        ])
+
+        var sessions = ["sess-hc-late": SessionSnapshot()]
+        _ = reduceEvent(sessions: &sessions, event: event, maxHistory: 100)
+
+        XCTAssertEqual(sessions["sess-hc-late"]?.hcTerminalId, "t7")
+        XCTAssertEqual(sessions["sess-hc-late"]?.hcTerminalSocket, "/tmp/herdr-core.sock")
+    }
+
+    func testIncompleteHerdrAppRouteIsNoRoute() {
+        let event = makeEvent([
+            "hook_event_name": "SessionStart",
+            "session_id": "sess-hc-half",
+            "_env": ["TERM_PROGRAM": "ghostty", "HC_TERMINAL_ID": "t2"],
+        ])
+
+        var sessions: [String: SessionSnapshot] = [:]
+        _ = reduceEvent(sessions: &sessions, event: event, maxHistory: 100)
+
+        XCTAssertFalse(sessions["sess-hc-half"]?.hasHerdrAppRoute == true)
+        XCTAssertEqual(sessions["sess-hc-half"]?.terminalName, "Ghostty",
+                       "half a route must not claim the window")
+    }
+
+    /// A Herdr CLI pane inside a Herdr app pane: the app is still the terminal
+    /// the badge names, and the CLI keeps its own chip.
+    func testHerdrCliInsideTheHerdrAppReadsAsBoth() {
+        let event = makeEvent([
+            "hook_event_name": "SessionStart",
+            "session_id": "sess-hc-nested",
+            "_hc_terminal_id": "t3",
+            "_hc_terminal_socket": "/tmp/herdr-core.sock",
+            "_herdr_pane_id": "w1:p1",
+            "_herdr_socket_path": "/tmp/herdr.sock",
+        ])
+
+        var sessions: [String: SessionSnapshot] = [:]
+        _ = reduceEvent(sessions: &sessions, event: event, maxHistory: 100)
+
+        XCTAssertEqual(sessions["sess-hc-nested"]?.terminalName, "Herdr")
+        XCTAssertEqual(sessions["sess-hc-nested"]?.multiplexerLabel, "herdr")
+    }
+
+    /// The address belongs to the herdr-core on the hook's own machine, which
+    /// this Mac's app cannot be asked about.
+    func testRemoteHookNeverRecordsAHerdrAppRoute() {
+        let event = makeEvent([
+            "hook_event_name": "SessionStart",
+            "session_id": "sess-hc-remote",
+            "_remote_host_id": "devbox",
+            "_hc_terminal_id": "t2",
+            "_hc_terminal_socket": "/tmp/herdr-core.sock",
+        ])
+
+        var sessions: [String: SessionSnapshot] = [:]
+        _ = reduceEvent(sessions: &sessions, event: event, maxHistory: 100)
+
+        XCTAssertNil(sessions["sess-hc-remote"]?.hcTerminalId)
+        XCTAssertFalse(sessions["sess-hc-remote"]?.hasHerdrAppRoute == true)
+    }
+
     // MARK: - Helpers
 
     private func makeEvent(_ payload: [String: Any]) -> HookEvent {
