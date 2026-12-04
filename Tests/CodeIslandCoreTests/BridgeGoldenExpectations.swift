@@ -300,12 +300,12 @@ enum BridgeGoldenExpectations {
             status: 0
         ),
         #"grok-env-only"#: .init(
-            forwarded: #"{"_ppid":"$PID0","_source":"grok","cwd":"/Users/golden/project","hook_event_name":"Stop","hookEventName":"Stop","session_id":"grok-sess-2","sessionId":"grok-sess-2","toolName":"bash"}"#,
+            forwarded: #"{"_ppid":0,"_source":"grok","cwd":"/Users/golden/project","hook_event_name":"Stop","hookEventName":"Stop","session_id":"grok-sess-2","sessionId":"grok-sess-2","toolName":"bash"}"#,
             stdout: #""#,
             status: 0
         ),
         #"grok-transcript-not-written-yet"#: .init(
-            forwarded: #"{"_ppid":"$PID0","_source":"grok","cwd":"/Users/golden/project","hook_event_name":"SessionStart","hookEventName":"SessionStart","session_id":"grok-sess-3","sessionId":"grok-sess-3"}"#,
+            forwarded: #"{"_ppid":0,"_source":"grok","cwd":"/Users/golden/project","hook_event_name":"SessionStart","hookEventName":"SessionStart","session_id":"grok-sess-3","sessionId":"grok-sess-3"}"#,
             stdout: #""#,
             status: 0
         ),
@@ -375,7 +375,7 @@ enum BridgeGoldenExpectations {
             status: 0
         ),
         #"plugin-source-alias-normalized"#: .init(
-            forwarded: #"{"_ppid":"$PID0","_source":"antigravity","cwd":"/Users/golden/project","hook_event_name":"Stop","session_id":"ag-1"}"#,
+            forwarded: #"{"_ppid":"$PID0","_source":"google-antigravity","cwd":"/Users/golden/project","hook_event_name":"Stop","session_id":"ag-1"}"#,
             stdout: #""#,
             status: 0
         ),

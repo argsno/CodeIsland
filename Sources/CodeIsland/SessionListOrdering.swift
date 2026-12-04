@@ -127,23 +127,29 @@ enum SessionListOrdering {
         _ sessions: [String: SessionSnapshot],
         requestRank: [String: Int] = [:]
     ) -> [String] {
-        let tiers = sessions.mapValues { SessionCardStatus($0).tier }
+        let placements = sessions.mapValues(placement)
         return sessions.keys.sorted { a, b in
-            guard let sa = sessions[a], let sb = sessions[b] else { return a < b }
-            let ta = tiers[a] ?? 2, tb = tiers[b] ?? 2
-            if ta != tb { return ta < tb }
-            switch ta {
-            case 0:
+            guard let pa = placements[a], let pb = placements[b] else { return a < b }
+            if pa.tier != pb.tier { return pa.tier < pb.tier }
+            if pa.tier == 0 {
                 let ra = requestRank[a] ?? Int.max, rb = requestRank[b] ?? Int.max
                 if ra != rb { return ra < rb }
-                if sa.lastActivity != sb.lastActivity { return sa.lastActivity > sb.lastActivity }
-            case 1:
-                if sa.startTime != sb.startTime { return sa.startTime > sb.startTime }
-            default:
-                if sa.lastActivity != sb.lastActivity { return sa.lastActivity > sb.lastActivity }
             }
+            if pa.time != pb.time { return pa.time > pb.time }
             return a < b
         }
+    }
+
+    /// What a session's place in `order` turns on, the request queues aside.
+    struct Placement: Equatable {
+        let tier: Int
+        /// When it started while it works, else its latest activity.
+        let time: Date
+    }
+
+    static func placement(_ session: SessionSnapshot) -> Placement {
+        let tier = SessionCardStatus(session).tier
+        return Placement(tier: tier, time: tier == 1 ? session.startTime : session.lastActivity)
     }
 
     /// Request queue position per session: approvals (they hold a tool call)
@@ -234,23 +240,22 @@ enum SessionListGrouping {
         ("claude", "Claude"),
         ("codex", "Codex"),
         ("gemini", "Gemini"),
-        ("antigravity", "AntiGravity"),
         ("google-antigravity", "Google Antigravity"),
-        ("cursor", "Cursor"),
-        ("trae", "Trae"),
-        ("traecn", "Trae CN"),
-        ("traecli", "Trae CLI"),
+        ("cursor", "Grok Build (Cursor)"),
+        ("trae", "TRAE"),
+        ("traecn", "TRAE CN"),
+        ("traecli", "TRAE CLI"),
         ("copilot", "Copilot"),
         ("qoder", "Qoder"),
         ("qoderwork", "QoderWork"),
         ("droid", "Factory"),
         ("codebuddy", "CodeBuddy"),
-        ("codybuddycn", "CodyBuddyCN"),
-        ("stepfun", "StepFun"),
+        ("codybuddycn", "CodeBuddy CN"),
+        ("stepfun", "Step Code"),
         ("workbuddy", "WorkBuddy"),
         ("hermes", "Hermes"),
         ("openclaw", "OpenClaw"),
-        ("grok", "Grok CLI"),
+        ("grok", "Grok Build CLI"),
         ("qwen", "Qwen Code"),
         ("kimi", "Kimi Code CLI"),
         ("opencode", "OpenCode"),
@@ -259,7 +264,7 @@ enum SessionListGrouping {
         ("kiro", "Kiro"),
         ("cline", "Cline"),
         ("zcode", "ZCode"),
-        ("minimax", "MiniMax Code CLI"),
+        ("minimax", "MiniMax Code"),
         ("dsh", "DeepSeek Harness"),
         ("aiwork", "AiWork"),
         ("aiwork-cli", "AiWork CLI"),

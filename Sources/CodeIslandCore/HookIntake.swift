@@ -164,6 +164,8 @@ public struct HookIntake {
         case verbatim
         /// Gemini CLI and Google Antigravity read `{"decision":"allow"|"deny"}`.
         case geminiDecision
+        /// Kiro CLI reads its own `hookSpecificOutput` (`KiroHookPayload`).
+        case kiroDecision
     }
 
     /// The environment variables the interpretation reads. An edge sends no
@@ -216,16 +218,27 @@ public struct HookIntake {
     // MARK: - Before stdin
 
     /// Whether the hook is forwarded at all: not with CODEISLAND_SKIP set, and
-    /// inside Grok only its own `--source grok` hook (``GrokHookForwardingPolicy``).
-    public static func admits(sourceTag: String?, environment: [String: String]) -> Bool {
+    /// inside Grok only its own `--source grok` hook while that is installed
+    /// (``GrokHookForwardingPolicy``). `managedGrokHookInstalled` is asked only
+    /// for a hook Grok imported; an edge that cannot look keeps the default.
+    public static func admits(
+        sourceTag: String?,
+        environment: [String: String],
+        managedGrokHookInstalled: () -> Bool = { true }
+    ) -> Bool {
         guard environment["CODEISLAND_SKIP"] == nil else { return false }
         // Grok Build imports ~/.claude and ~/.cursor hooks for compatibility in
         // addition to its own $GROK_HOME/hooks files. Once the dedicated CodeIsland
         // Grok hook is installed, forwarding those imported copies would deliver every
         // lifecycle event two or three times (and can mislabel it as Claude/Cursor).
         // Grok injects these variables for every hook subprocess, so keep only the
-        // explicitly managed `--source grok` invocation in that runtime.
-        return GrokHookForwardingPolicy.shouldForward(source: sourceTag, environment: environment)
+        // explicitly managed `--source grok` invocation in that runtime — unless it
+        // is not installed, when the imported copies are all the island gets.
+        return GrokHookForwardingPolicy.shouldForward(
+            source: sourceTag,
+            environment: environment,
+            managedHookInstalled: managedGrokHookInstalled
+        )
     }
 
     /// What the hook must print before anything else can end it, whatever the
@@ -263,7 +276,9 @@ public struct HookIntake {
         // any piped in with the stdin, so nothing interprets a hook twice.
         json.removeValue(forKey: HookEdgeFacts.key)
         let env = facts.environment
-        let sourceTag = facts.sourceTag
+        // Inside Grok a hook that got through is Grok's event, also when Grok
+        // ran it from Claude Code's or Cursor's config (`admits`).
+        let sourceTag = GrokHookForwardingPolicy.forwardedSource(facts.sourceTag, environment: env)
         let eventTag = facts.eventTag
 
         // Cursor also runs CodeIsland's Claude Code hook (it imports Claude Code
@@ -287,6 +302,31 @@ public struct HookIntake {
         // fallbacks cover hook variants and make the bridge resilient to truncated
         // passive payloads without inventing a PID-based session identifier.
         let isGrokRuntime = GrokHookForwardingPolicy.isGrokRuntime(environment: env)
+        // Grok runs a step's hooks from Claude Code's and Cursor's configs
+        // alike, so where CodeIsland is wired into both, a step without
+        // CodeIsland's own Grok hook arrives once per config. The copies carry
+        // the same event, but not necessarily the same time: the digest of
+        // the rest lets the island keep one.
+        if GrokHookForwardingPolicy.isImportedHook(source: facts.sourceTag, environment: env),
+           json[CursorHookPayload.digestKey] == nil,
+           let digest = GrokHookForwardingPolicy.importedCopyDigest(of: json) {
+            json[CursorHookPayload.digestKey] = digest
+        }
+        // Such a copy is Grok's event, which the island drops while Grok is
+        // switched off. Only on this Mac: the switch is this Mac's, and a
+        // remote host's hooks are what its own install put there.
+        if GrokHookForwardingPolicy.isImportedHook(source: facts.sourceTag, environment: env),
+           facts.remoteHost == nil {
+            json[GrokHookForwardingPolicy.importedHookKey] = true
+        }
+        // Kiro CLI's V3 runs CodeIsland's hook from ~/.kiro/hooks and, for a
+        // session started with `--agent codeisland`, from that agent too:
+        // the same stdin twice, and its digest lets the island keep one.
+        if KiroHookPayload.mayArriveTwice(source: sourceTag, payload: json),
+           json[CursorHookPayload.digestKey] == nil,
+           let digest = facts.stdinDigest() {
+            json[CursorHookPayload.digestKey] = digest
+        }
         if isGrokRuntime {
             if json["hookEventName"] == nil,
                let event = Self.nonEmptyString(env["GROK_HOOK_EVENT"]) {
@@ -390,13 +430,32 @@ public struct HookIntake {
             }
         }
 
-        // Cline adaptation: sends hookName and taskId instead of hook_event_name and session_id.
+        // Cline adaptation: sends hookName and taskId instead of hook_event_name
+        // and session_id, in the extension's shape or the SDK's (ClineHookPayload).
         if sourceTag == "cline" {
             if Self.namesNoEvent(json), let name = Self.nonEmptyString(json["hookName"]) {
-                json["hook_event_name"] = name
+                json["hook_event_name"] = ClineHookPayload.eventName(forHookName: name)
             }
-            if json["session_id"] == nil, let taskId = Self.nonEmptyString(json["taskId"]) {
-                json["session_id"] = taskId
+            if json["session_id"] == nil {
+                let taskId = Self.nonEmptyString(json["taskId"])
+                if let session = ClineHookPayload.sessionId(in: json) {
+                    if ClineHookPayload.parentAgentId(in: json) == nil {
+                        // The session's own agent: one card for the session,
+                        // whatever task it is on.
+                        json["session_id"] = session
+                    } else {
+                        // A subagent: its conversation's card, filed under the
+                        // session's. As the session's own events, its end would
+                        // end the session's turn while the session still works.
+                        let child = taskId ?? Self.nonEmptyString(json["agent_id"]) ?? session
+                        json["session_id"] = child
+                        if child != session {
+                            json[DeclaredSubsession.parentKey] = session
+                        }
+                    }
+                } else if let taskId {
+                    json["session_id"] = taskId
+                }
             }
             // Cline structures tool info as flat fields inside preToolUse/postToolUse objects:
             // PreToolUse:  { preToolUse:  { toolName: "execute_command", parameters: { ... } } }
@@ -413,6 +472,21 @@ public struct HookIntake {
                     json["tool_name"] = toolName
                 }
             }
+            // UserPromptSubmit: { userPromptSubmit: { prompt: "…", attachments: [] } }
+            if json["prompt"] == nil,
+               let submit = json["userPromptSubmit"] as? [String: Any],
+               let prompt = Self.nonEmptyString(submit["prompt"]) {
+                let text = ClineHookPayload.displayPrompt(prompt)
+                if !text.isEmpty {
+                    json["prompt"] = text
+                }
+            }
+            // The SDK's finished run: { turn: { outputText: "…", status: "completed" } }
+            if json["last_assistant_message"] == nil,
+               let turn = json["turn"] as? [String: Any],
+               let reply = Self.nonEmptyString(turn["outputText"]) {
+                json["last_assistant_message"] = reply
+            }
         }
 
         // Source tag (e.g. "codex" when called via --source codex). If the caller did not pass
@@ -422,7 +496,8 @@ public struct HookIntake {
         // In addition, the cursor-agent / qodercli CLIs share their hooks file with
         // the matching desktop IDE, so a `--source cursor` tag from a hook fired by
         // cursor-agent should be promoted to "cursor-cli" (#134). The override only
-        // applies when ancestry actually shows a CLI binary.
+        // applies when ancestry actually shows a CLI binary. CodeBuddy CN's IDE
+        // fires CodeBuddy's hooks, and only its bundle id names the edition.
         // Events that arrived via a plugin proxy (no declared source but ancestry
         // inferred a real source — e.g. the omo OpenCode plugin firing Claude hooks)
         // are marked `_via_plugin` so the host app can route them per
@@ -434,6 +509,7 @@ public struct HookIntake {
             sourceTag: sourceTag,
             payloadSource: json["_source"] as? String,
             cursorPayload: isCursorPayload,
+            hostBundle: facts.environment["__CFBundleIdentifier"],
             ancestry: coreAncestry
         )
         // A `_source` the payload names but the island does not support stays,
@@ -470,12 +546,34 @@ public struct HookIntake {
             if resolvedTrackedPID != immediateParentPID {
                 json["_hook_ppid"] = immediateParentPID
             }
-            // Cline hooks are shell scripts spawned by a VSCode extension — the immediate
+            // Cline hooks are shell scripts that background the bridge — the immediate
             // parent is a transient shell, not a persistent agent process. Tracking this
             // short-lived PID as cliPid causes cleanupIdleSessions to detect it as dead
-            // within seconds and remove the session. Clear it so no PID is tracked.
+            // within seconds and remove the session. Clear it so no PID is tracked. Nor
+            // is anything above it the session's: the VS Code extension runs in VS Code,
+            // and the CLI's and desktop app's sessions run in Cline's Hub daemon, one
+            // process for all of them that outlives every client.
             if effectiveSource == "cline" {
                 json["_ppid"] = 0
+            }
+            // Grok Build 2.0 runs every session's agent and hooks in its
+            // background service: node under Grok's runtime folder, and the
+            // hook service it starts (`grok host-server`). The service is no
+            // session's process — it serves them all and outlives the TUI
+            // that started it — so tracked as one card's it would end that
+            // card when no session ended, and once launchd adopted it the
+            // orphan sweep would SIGTERM it with every Grok session in it
+            // (#332's pattern). Only a TUI that runs its hooks itself (Grok
+            // before 2.0) is named; otherwise none is, and Grok's discovery
+            // binds the session's TUI.
+            if effectiveSource == "grok" {
+                let sessionPID = CLIProcessResolver.grokSessionPID(ancestry: facts.ancestry) ?? 0
+                json["_ppid"] = sessionPID
+                if sessionPID > 0, sessionPID != immediateParentPID {
+                    json["_hook_ppid"] = immediateParentPID
+                } else {
+                    json.removeValue(forKey: "_hook_ppid")
+                }
             }
             // Callers that know their process is not the agent's lifetime opt out. OpenCode 2
             // runs plugins in a shared background service that outlives the client that
@@ -484,6 +582,35 @@ public struct HookIntake {
             if json["_untracked_process"] as? Bool == true {
                 json["_ppid"] = 0
                 json.removeValue(forKey: "_hook_ppid")
+            }
+            // TRAE CLI 2.0's shared `traex app-server` runs conversations from
+            // several terminals and fires their hooks itself. It is the TUI's
+            // own binary, so it matches as the CLI, but it outlives the TUI that
+            // started it: tracked, a card would outlive its TUI, and once that
+            // TUI quit the orphan sweep would SIGTERM the server, with every
+            // conversation in it. Untracked, the island finds the session's TUI
+            // by its working directory instead.
+            if effectiveSource == "traecli",
+               let tracked = facts.ancestry.first(where: { $0.pid == resolvedTrackedPID }),
+               CLIProcessResolver.isTraeCliAppServer(arguments: tracked.arguments()) {
+                json["_ppid"] = 0
+                json.removeValue(forKey: "_hook_ppid")
+            }
+            // Codex CLI's TUI runs its threads in the app-server daemon by
+            // default (0.157+), and the daemon fires every connected
+            // terminal's hooks. It is a `codex` binary too, so it matches as
+            // the CLI, but it outlives the TUI that started it: tracked, every
+            // card would live as long as the daemon, and once that TUI quit
+            // the orphan sweep would SIGTERM the daemon, with every terminal's
+            // thread in it. Untracked, the island finds the session's TUI by
+            // its working directory instead. The mark tells the jump that the
+            // hook's terminal fields are the daemon's, not the session's.
+            if effectiveSource == "codex",
+               let tracked = facts.ancestry.first(where: { $0.pid == resolvedTrackedPID }),
+               CLIProcessResolver.isCodexAppServerDaemon(arguments: tracked.arguments()) {
+                json["_ppid"] = 0
+                json.removeValue(forKey: "_hook_ppid")
+                json[SessionSnapshot.appServerDaemonKey] = true
             }
         } else if facts.remoteHost != nil {
             // Nor is a pid an edge there forwards (the remote OpenCode plugin's
@@ -531,8 +658,13 @@ public struct HookIntake {
         // against its own schema for the step: an answer in the island's format is not
         // one it acts on, and on a permission step (`preToolUse` among them) an answer
         // it cannot use blocks the tool. Printing nothing leaves the call to Cursor.
-        // Nor does a hook whose edge does not wait (``Facts/edgeWaits``).
+        // Nor does a hook whose edge does not wait (``Facts/edgeWaits``), nor
+        // one that only reports a prompt its agent shows in its own terminal
+        // (Kimi Code's PermissionRequest, ``DisplayOnlyWait/permissionRequestOnlyReports(source:)``):
+        // the agent neither waits for it nor reads what it prints.
+        let onlyReportsPrompt = isPermission && DisplayOnlyWait.permissionRequestOnlyReports(source: effectiveSource)
         let waitsForAnswer = (isPermission || isQuestion) && !isCursorPayload && facts.edgeWaits != false
+            && !onlyReportsPrompt
 
         self.payload = json
         self.facts = facts
@@ -544,7 +676,9 @@ public struct HookIntake {
         self.isPermission = isPermission
         self.isQuestion = isQuestion
         self.waitsForAnswer = waitsForAnswer
-        self.answerFormat = isGeminiBasedSource ? .geminiDecision : .verbatim
+        self.answerFormat = isGeminiBasedSource ? .geminiDecision
+            : SessionSnapshot.normalizedSupportedSource(effectiveSource ?? sourceTag) == "kiro" ? .kiroDecision
+            : .verbatim
         // Gemini prints its own approval prompt in the terminal; give it a moment
         // to show before the island's card does.
         self.deliveryDelay = isGeminiBasedSource && isPermission ? 0.25 : 0
@@ -587,6 +721,16 @@ public struct HookIntake {
             if let desktopBundle = CLIProcessResolver.codexDesktopTermBundle(ancestry: ancestors) {
                 json["_term_bundle"] = desktopBundle
             }
+        }
+        // A Qoder CLI in Qoder CN's IDE terminal fires the same ~/.qoder-cn
+        // hooks as the IDE's own agent and inherits its bundle id; the
+        // ancestry says which it is.
+        if CLIProcessResolver.isCLIInAppTerminal(
+            source: source,
+            hostBundle: Self.nonEmptyString(json["_term_bundle"]),
+            ancestry: facts.ancestry
+        ) {
+            json[SessionSnapshot.cliInAppTerminalKey] = true
         }
 
         // iTerm2 session — extract GUID after "w0t0p0:" prefix for AppleScript matching
@@ -775,6 +919,8 @@ public struct HookIntake {
                 return Data("{\"decision\":\"deny\"}".utf8)
             }
             return response
+        case .kiroDecision:
+            return KiroHookPayload.permissionAnswer(response)
         }
     }
 

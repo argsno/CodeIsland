@@ -305,6 +305,17 @@ class HookServer {
         }.resume()
     }
 
+    /// A Grok event that came through a hook Grok imported from Claude Code's
+    /// or Cursor's config (`GrokHookForwardingPolicy.importedHookKey`), while
+    /// the user has switched Grok off in CodeIsland. Switching it off takes
+    /// CodeIsland's own Grok hook out, which is what lets those copies
+    /// through (`GrokHookForwardingPolicy`); they would bring Grok's sessions
+    /// back. Without the switch they show, as they do when Grok's own hook
+    /// is merely not installed.
+    nonisolated static func dropsImportedGrokHook(_ event: HookEvent, grokEnabled: Bool) -> Bool {
+        !grokEnabled && event.rawJSON[GrokHookForwardingPolicy.importedHookKey] as? Bool == true
+    }
+
     nonisolated static func routeKind(for event: HookEvent) -> RouteKind {
         let normalizedEventName = EventNormalizer.normalize(event.eventName)
         // Google Antigravity's PreToolUse stays a plain activity event. Its hook
@@ -313,7 +324,10 @@ class HookServer {
         // and left a card behind when the user answered in Antigravity. The
         // bridge has already told Antigravity to decide for itself (#339).
         if normalizedEventName == "PermissionRequest" {
-            return .permission
+            // A prompt the agent shows in its own terminal and only reports
+            // (Kimi Code): nothing waits for the island's answer, so it is
+            // mirrored as activity, never held as a card.
+            return DisplayOnlyWait.reportsPrompt(event) ? .event : .permission
         }
         if normalizedEventName == "Notification", QuestionPayload.from(event: event) != nil {
             return .question
@@ -590,6 +604,13 @@ class HookServer {
 
         if let rawSource = event.rawJSON["_source"] as? String,
            SessionSnapshot.normalizedSupportedSource(rawSource) == nil {
+            sendResponse(connection: connection, data: Data("{}".utf8))
+            return
+        }
+
+        // Grok switched off here, but Grok still runs the Claude Code and
+        // Cursor hooks it imports (`dropsImportedGrokHook`).
+        if Self.dropsImportedGrokHook(event, grokEnabled: ConfigInstaller.isEnabled(source: "grok")) {
             sendResponse(connection: connection, data: Data("{}".utf8))
             return
         }

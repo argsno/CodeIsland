@@ -261,6 +261,64 @@ final class FrameClockTests: XCTestCase {
         XCTAssertEqual(seen.hidden, 0)
     }
 
+    func testClocksSlowDownWhileTheListScrollsButKeepMoving() {
+        // Every tick lays the panel out again, in the frames a scroll needs;
+        // the mascots on screen keep moving, at half the rate.
+        final class Seen { var ticks = Set<TimeInterval>() }
+        let scrolling = PanelScrolling(), seen = Seen()
+        let clock = FrameClock(interval: 0.05) { now in
+            let _ = seen.ticks.insert(now)
+            Text("tick")
+        }
+        .environment(\.panelScrolling, scrolling)
+        let host = install(clock, size: CGSize(width: 100, height: 20))
+        settle(host)
+
+        seen.ticks = []
+        settle(host, seconds: 1)
+        let still = seen.ticks.count
+
+        scrolling.isScrolling = true
+        settle(host, seconds: 0.2)
+        seen.ticks = []
+        settle(host, seconds: 1)
+        let whileScrolling = seen.ticks.count
+
+        XCTAssertGreaterThanOrEqual(still, 15, "the clock should tick at 20 fps")
+        XCTAssertLessThanOrEqual(whileScrolling, 12, "the clock kept its full rate while the list scrolled")
+        XCTAssertGreaterThanOrEqual(whileScrolling, 6, "the clock stopped while the list scrolled")
+
+        scrolling.isScrolling = false
+        settle(host, seconds: 0.2)
+        seen.ticks = []
+        settle(host, seconds: 1)
+        XCTAssertGreaterThanOrEqual(seen.ticks.count, 15, "the clock stayed slow after the scroll")
+    }
+
+    func testAClockChangingRateShowsTheTimeNowNotTheOtherRatesLastTick() {
+        // The half-rate beat sat unwatched since the last scroll: its time is
+        // from then, and a clock moving to it drew that moment first.
+        final class Seen { var times: [TimeInterval] = [] }
+        let scrolling = PanelScrolling(), seen = Seen()
+        let clock = FrameClock(interval: 0.05) { now in
+            let _ = seen.times.append(now)
+            Text("tick")
+        }
+        .environment(\.panelScrolling, scrolling)
+        let host = install(clock, size: CGSize(width: 100, height: 20))
+        scrolling.isScrolling = true
+        settle(host, seconds: 0.3)
+        scrolling.isScrolling = false
+        settle(host, seconds: 0.6)
+
+        seen.times = []
+        let switched = Date.timeIntervalSinceReferenceDate
+        scrolling.isScrolling = true
+        settle(host, seconds: 0.3)
+        let first = seen.times.first ?? 0
+        XCTAssertGreaterThan(first, switched - 0.15, "the clock drew the half-rate beat's old time")
+    }
+
     func testSessionListKeepsItsScrollViewAcrossExpansionAndCollapse() throws {
         let state = AppState()
         for index in 0..<8 {

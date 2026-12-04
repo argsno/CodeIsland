@@ -70,6 +70,7 @@ struct MorphText: View {
     /// True only for sources in `SessionSnapshot.rapidStreamingSources`.
     var streamsRapidly: Bool = false
     @Environment(\.panelContentVisible) private var contentVisible
+    @Environment(\.panelScrolling) private var scrolling
 
     @State private var displayed: String
     @State private var blur: CGFloat = 0
@@ -131,7 +132,7 @@ struct MorphText: View {
                 generation += 1
                 let gen = generation
 
-                if !contentVisible {
+                if !contentVisible || scrolling?.isScrolling == true {
                     displayImmediately(newText)
                     return
                 }
@@ -156,6 +157,11 @@ struct MorphText: View {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(60))
                     guard gen == generation else { return }
+                    // The list started scrolling meanwhile: no second half.
+                    if scrolling?.isScrolling == true {
+                        displayImmediately(newText)
+                        return
+                    }
                     displayed = newText
                     withAnimation(.easeOut(duration: 0.15)) { blur = 0 }
                 }

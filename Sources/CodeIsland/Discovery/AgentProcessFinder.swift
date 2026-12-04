@@ -25,6 +25,15 @@ enum AgentProcessFinder {
         "/qoder ide.app/contents/",
     ]
 
+    /// Qoder CN's own apps, lowercased: the IDE (`Qoder CN IDE.app`, main
+    /// binary `Qoder CN`, com.aliyun.lingma.ide, 1.42.2) and the desktop app
+    /// (`Qoder CN.app`, com.qodercn.app, #403). Qoder CN's docs give
+    /// `Qoder CN.app/Contents/MacOS/Electron` as the IDE's path before the rename.
+    static let qoderCNAppBundlePrefixes = [
+        "/qoder cn ide.app/contents/",
+        "/qoder cn.app/contents/",
+    ]
+
     /// Is `executablePath` inside a Qoder IDE bundle, under either name?
     static func isQoderIDEBundlePath(_ executablePath: String) -> Bool {
         let path = executablePath.lowercased()
@@ -48,33 +57,46 @@ enum AgentProcessFinder {
         guard let executable = executablePath(pid) else { return false }
         let path = executable.lowercased()
         switch source {
-        case "cursor":     return path.contains("/cursor.app/contents/")
+        // Cursor's app installs as Grok Build.app since 2026-11-30.
+        case "cursor":     return cursorAppBundlePrefixes.contains { path.contains($0) }
         case "trae":       return path.contains("/trae.app/contents/")
         case "traecn":     return isTraeCNIDEBundlePath(path)
         case "qoder":      return isQoderIDEBundlePath(path)
-        // QoderWork desktop app (#249) — bundle id undocumented; the standard
-        // /Applications/QoderWork.app layout is assumed, pending real-install
-        // verification.
+        // Qoder CN's desktop app and IDE report the CLI's `qoder-cli` source
+        // (their hooks share ~/.qoder-cn). Matched here only, never by the
+        // bridge's ancestry rule: a CLI in the IDE's terminal is not Qoder's.
+        case "qoder-cli":  return qoderCNAppBundlePrefixes.contains { path.contains($0) }
+        // QoderWork desktop app (#249): `QoderWork.app`, main binary
+        // `QoderWork`, com.qoder.work (0.9.18 Info.plist).
         case "qoderwork":  return path.contains("/qoderwork.app/contents/")
         case "droid":      return path.contains("/factory.app/contents/")
-        case "codebuddy":  return path.contains("/codebuddy.app/contents/")
-        case "codybuddycn": return path.contains("/codebuddycn.app/contents/") || path.contains("/codebuddy.app/contents/")
-        case "stepfun":    return path.contains("/stepfun.app/contents/")
+        // A `codebuddy` session can sit in CodeBuddy CN's IDE when its hook
+        // arrived without the bundle id; that IDE is not an orphan either.
+        case "codebuddy":  return path.contains("/codebuddy.app/contents/") || isCodeBuddyCNBundlePath(path)
+        // Only CodeBuddy CN's own bundle: the international `CodeBuddy.app`
+        // kept CN sessions alive and was matched as their process.
+        case "codybuddycn": return isCodeBuddyCNBundlePath(path)
+        // Step Code's desktop app; `StepFun.app` is the old entry's guess.
+        case "stepfun":    return path.contains("/stepcode.app/contents/") || path.contains("/stepfun.app/contents/")
         case "codex":      return isCodexExecutablePath(executable)
-        case "opencode":   return path.contains("/opencode.app/contents/")
+        case "opencode":   return openCodeDesktopApps.contains { path.contains("/\($0)/contents/") }
         // Xiaomi MiMo desktop runs MiMo Code inside its own main process.
         case "mimo":       return CLIProcessResolver.isMimoDesktopBundlePath(path)
-        case "antigravity": return path.contains("/antigravity.app/contents/")
-        // Google Antigravity IDE — host app is Antigravity.app. Same .app path as
-        // the fork, but the check is per-source so a "google-antigravity" session
-        // (whose host genuinely IS Antigravity.app) never collides with the fork's
-        // "antigravity" CLI sessions (#215).
-        case "google-antigravity": return path.contains("/antigravity.app/contents/")
-        case "workbuddy":   return path.contains("/workbuddy.app/contents/")
-        case "hermes":      return path.contains("/hermes.app/contents/")
+        // Google Antigravity (#215): the agent app or, since Antigravity 2.0,
+        // the editor, Antigravity IDE.app.
+        case "google-antigravity": return googleAntigravityAppBundlePrefixes.contains { path.contains($0) }
+        // WorkBuddy and WorkBuddy AI, separate installs of one agent app.
+        case "workbuddy":   return path.contains("/workbuddy.app/contents/") || path.contains("/workbuddy ai.app/contents/")
+        case "hermes":      return hermesDesktopApps.contains { path.contains("/\($0)/contents/") }
         // Claude Code Desktop (#211): local Code-tab sessions live inside Claude.app.
         case "claude":      return path.contains("/claude.app/contents/")
-        case "zcode":       return path.contains("/zcode.app/contents/")
+        case "zcode":       return zcodeDesktopApps.contains { path.contains("/\($0)/contents/") }
+        // Qwen Code Desktop runs its bundled Qwen Code (Resources/runtime).
+        case "qwen":        return path.contains("/qwen code desktop.app/contents/")
+        case "kimi":        return kimiDesktopApps.contains { path.contains("/\($0)/contents/") }
+        // Cline's desktop app, and the Cline CLI it bundles beside it, which
+        // runs the app's backend and, when the app started it, the Hub.
+        case "cline":       return path.contains("/cline.app/contents/")
         default:           return false
         }
     }
@@ -111,7 +133,6 @@ enum AgentProcessFinder {
         case "stepfun":    return findStepFunPids(candidatePids: candidatePids)
         case "opencode":   return findOpenCodePids(candidatePids: candidatePids)
         case "mimo":       return findMimoPids(candidatePids: candidatePids)
-        case "antigravity": return findAntiGravityPids(candidatePids: candidatePids)
         case "google-antigravity": return findGoogleAntigravityPids(candidatePids: candidatePids)
         case "workbuddy":  return findWorkBuddyPids(candidatePids: candidatePids)
         case "hermes":     return findHermesPids(candidatePids: candidatePids)
@@ -247,15 +268,34 @@ enum AgentProcessFinder {
         )
     }
 
-    static func findCursorPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// Both bundle names Cursor's app ships under, lowercased: it became
+    /// Grok Build's app on 2026-11-30 and installs as `Grok Build.app`, with
+    /// the same bundle id and (in 3.32.25) the same `Cursor` executable and
+    /// `Cursor Helper` processes. Installs that update in place keep the old
+    /// name, so both stay listed.
+    static let cursorAppBundlePrefixes = [
+        "/cursor.app/contents/",
+        "/grok build.app/contents/",
+    ]
+
+    static func findCursorPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
-            matchingPathSubstrings: [
-                "/cursor.app/contents/macos/cursor",
-                "/cursor.app/contents/frameworks/cursor helper",
+            matchingPathSubstrings: cursorAppBundlePrefixes.flatMap {
+                ["\($0)macos/cursor", "\($0)frameworks/cursor helper"]
+            } + [
+                // Should the executable follow the bundle's new name.
+                "/grok build.app/contents/macos/grok build",
+                "/grok build.app/contents/frameworks/grok build helper",
                 "/.local/share/cursor-agent/versions/",
             ],
             argSubstrings: ["/cursor-agent/index.js"],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
@@ -288,13 +328,18 @@ enum AgentProcessFinder {
     /// Both Qoder CLI builds: the international `qodercli` under ~/.qoder and the
     /// China build `qoderclicn` under ~/.qoder-cn. Same hook contract, one source
     /// (#289) — the CN binary is a separate build, so its own paths are needed.
-    private static func findQoderCliPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// The China build's npm package is `@qodercn-ai/qoderclicn`.
+    static func findQoderCliPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
                 "/.qoder/bin/qodercli/",
                 "/@qoder-ai/qodercli",
                 "/.qoder-cn/bin/qoderclicn/",
-                "/@qoder-ai/qoderclicn",
+                "/@qodercn-ai/qoderclicn",
             ],
             argSubstrings: [
                 "/opt/homebrew/bin/qodercli",
@@ -303,15 +348,17 @@ enum AgentProcessFinder {
                 "/opt/homebrew/bin/qoderclicn",
                 "/usr/local/bin/qoderclicn",
                 "/.local/bin/qoderclicn",
+                "/@qodercn-ai/qoderclicn",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    /// QoderWork desktop app (#249). Bundle layout is assumed from the standard
-    /// /Applications/QoderWork.app install — no public bundle id / binary name
-    /// docs, pending real-install verification. "/qoderwork.app/" never collides
-    /// with the IDE's "/qoder.app/" substrings.
+    /// QoderWork desktop app (#249): `QoderWork.app`, main binary `QoderWork`
+    /// (0.9.18 Info.plist). "/qoderwork.app/" never collides with the IDE's
+    /// "/qoder.app/" substrings.
     private static func findQoderWorkPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
@@ -321,34 +368,71 @@ enum AgentProcessFinder {
         )
     }
 
-    static func findFactoryPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// The Factory App (whatever its main executable is called; it was
+    /// Electron) and its helpers, and the Droid CLI: the install script's
+    /// ~/.local/bin/droid, or Homebrew's droid cask
+    /// (…/Caskroom/droid/<version>/droid).
+    static func findFactoryPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
-                "/factory.app/contents/macos/electron",
+                "/factory.app/contents/macos/",
                 "/factory.app/contents/frameworks/factory helper",
                 "/.local/bin/droid",
+                "/caskroom/droid/",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    static func findCodeBuddyPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// CodeBuddy's IDE, and CodeBuddy Code: the npm package runs any of its
+    /// `bin/` launchers (`codebuddy`, `cbc`) under Node, and its `rust` build
+    /// runs a native binary from `@tencent-ai/codebuddy-rust-<platform>`.
+    static func findCodeBuddyPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
                 "/codebuddy.app/contents/macos/electron",
                 "/codebuddy.app/contents/frameworks/codebuddy helper",
+                "/@tencent-ai/codebuddy-rust",
             ],
             argSubstrings: [
-                "/@tencent-ai/codebuddy-code/bin/codebuddy",
+                "/@tencent-ai/codebuddy-code/bin/",
+                "/@tencent-ai/codebuddy-rust",
                 "/opt/homebrew/bin/codebuddy",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    private static func findCodyBuddyCNPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// CodeBuddy CN's IDE, as it ships (`CodeBuddy CN.app`) and under the
+    /// name this code first assumed.
+    static func isCodeBuddyCNBundlePath(_ executablePath: String) -> Bool {
+        CLIProcessResolver.sourceMatchesExecutablePath(executablePath, source: "codybuddycn")
+    }
+
+    /// CodeBuddy CN: `CodeBuddy CN.app` (main binary `Electron`, helpers
+    /// `CodeBuddy CN Helper …`, 4.12.4) and whatever runs from its
+    /// `~/.codebuddycn` data folder.
+    static func findCodyBuddyCNPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
+                "/codebuddy cn.app/contents/macos/electron",
+                "/codebuddy cn.app/contents/frameworks/codebuddy cn helper",
                 "/codebuddycn.app/contents/macos/electron",
                 "/codebuddycn.app/contents/frameworks/codebuddycn helper",
                 "/.codybuddycn/",
@@ -360,21 +444,35 @@ enum AgentProcessFinder {
                 "/opt/homebrew/bin/codybuddycn",
                 "/opt/homebrew/bin/codebuddycn",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    private static func findStepFunPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// Step Code: the CLI, one binary at `~/.stepcode/bin/step` (install.sh),
+    /// and the desktop app (`StepCode.app`, main binary `StepCode`). Not the
+    /// rest of ~/.stepcode: its agent/bin holds the rg and fd the agent runs.
+    /// The StepFun paths are the old entry's.
+    static func findStepFunPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
+                "/stepcode.app/contents/macos/stepcode",
                 "/stepfun.app/contents/macos/stepfun",
                 "/.stepfun/",
             ],
+            pathSuffixes: ["/.stepcode/bin/step"],
             argSubstrings: [
                 "/opt/homebrew/bin/stepfun",
                 "/.stepfun/",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
@@ -410,7 +508,17 @@ enum AgentProcessFinder {
         )
     }
 
-    private static func findTraeCliPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// TRAE CLI: 1.0 runs `~/.local/share/trae-cli/trae-cli`, 2.0 runs
+    /// `traex` from ~/.local/share/traecli/releases/<version>/, each behind
+    /// `traecli` / `coco` links. A process carries the linked file's own
+    /// name, so those are matched as whole names; `traex-code-mode-host` and
+    /// the `rg` 2.0 keeps next to it are not TRAE CLI, and neither is 2.0's
+    /// shared `traex app-server` (`isTraeCliAppServer`).
+    static func findTraeCliPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
                 "/opt/homebrew/bin/coco",
@@ -420,6 +528,7 @@ enum AgentProcessFinder {
                 "/.local/bin/coco",
                 "/.local/bin/traecli",
             ],
+            pathSuffixes: ["/traex", "/trae-cli"],
             argSubstrings: [
                 "/opt/homebrew/bin/coco",
                 "/opt/homebrew/bin/traecli",
@@ -428,119 +537,250 @@ enum AgentProcessFinder {
                 "/.local/bin/coco",
                 "/.local/bin/traecli",
             ],
-            candidatePids: candidatePids
-        )
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
+        ).filter { pid in
+            // The shared app-server keeps the cwd of the TUI that started it, so
+            // a cwd match could bind a card to it: the card would outlive its
+            // TUI, and the orphan sweep would SIGTERM the server once that TUI
+            // quit, with every conversation in it.
+            !isTraeCliAppServer(pid, executablePath: executablePath, arguments: arguments)
+        }
     }
 
-    private static func findAntiGravityPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
-        findPids(
-            matchingPathSubstrings: [
-                "/.antigravity/antigravity/bin/antigravity",
-                "/antigravity.app/contents/macos/antigravity",
-            ],
-            argSubstrings: [
-                "/.antigravity/antigravity/bin/antigravity",
-            ],
-            candidatePids: candidatePids
-        )
+    /// TRAE CLI 2.0's shared `traex app-server`
+    /// (`CLIProcessResolver.isTraeCliAppServer`). A TRAE CLI process whose
+    /// arguments can't be read counts as one: it could be, and a server must
+    /// neither claim a card nor be signalled.
+    static func isTraeCliAppServer(
+        _ pid: pid_t,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> Bool {
+        guard let path = executablePath(pid),
+              CLIProcessResolver.sourceMatchesExecutablePath(path, source: "traecli") else { return false }
+        guard let args = arguments(pid) else { return true }
+        return CLIProcessResolver.isTraeCliAppServer(arguments: args)
     }
 
-    /// Google Antigravity (Gemini-based IDE/CLI, #215). The actionable agent is the
-    /// `agy` CLI (pypi google-antigravity) launched from the IDE's integrated
-    /// terminal; the IDE itself is Antigravity.app (com.google.antigravity).
-    /// We match the IDE app *only* via the Google-specific .app path component to
-    /// avoid colliding with the existing "antigravity" Claude-fork CLI (which lives
-    /// under ~/.antigravity, never in an .app named exactly "antigravity").
-    private static func findGoogleAntigravityPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// Google Antigravity's app bundles: the agent app, Antigravity.app
+    /// (com.google.antigravity), and since Antigravity 2.0 (2026-05-19) the
+    /// editor, Antigravity IDE.app (com.google.antigravity-ide). Before 2.0
+    /// Antigravity.app was the editor.
+    static let googleAntigravityAppBundlePrefixes = ["/antigravity.app/contents/", "/antigravity ide.app/contents/"]
+
+    /// Google Antigravity (#215): the main process of either app — the agent
+    /// app's `Antigravity`, the editor's `Electron` — and the `agy` CLI.
+    /// The editor's `antigravity` launcher in ~/.antigravity, once taken for
+    /// a separate Claude Code fork, is Antigravity's too.
+    static func findGoogleAntigravityPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
-            matchingPathSubstrings: [
-                "/antigravity.app/contents/macos/",
+            matchingPathSubstrings: googleAntigravityAppBundlePrefixes.map { "\($0)macos/" } + [
                 "/bin/agy",
+                "/.antigravity/antigravity/bin/antigravity",
             ],
             argSubstrings: [
                 "/google-antigravity/",
                 "/antigravity-cli/",
                 "/bin/agy",
+                "/.antigravity/antigravity/bin/antigravity",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    private static func findWorkBuddyPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// WorkBuddy (`WorkBuddy.app`) and WorkBuddy AI (`WorkBuddy AI.app`): Electron
+    /// apps whose main binary is `Electron` (5.11 Info.plist), with data
+    /// folders `~/.workbuddy` and `~/.workbuddy-ai`.
+    static func findWorkBuddyPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
+                "/workbuddy.app/contents/macos/electron",
+                "/workbuddy.app/contents/frameworks/workbuddy helper",
+                "/workbuddy ai.app/contents/macos/electron",
+                "/workbuddy ai.app/contents/frameworks/workbuddy ai helper",
                 "/workbuddy.app/contents/macos/workbuddy",
                 "/.workbuddy/",
+                "/.workbuddy-ai/",
             ],
             argSubstrings: [
                 "/opt/homebrew/bin/workbuddy",
                 "/.workbuddy/",
+                "/.workbuddy-ai/",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    private static func findHermesPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// Hermes's desktop apps, as lowercased bundle names: the full app, the
+    /// remote-only Hermes Light, Hermes Agent, which ships the agent inside
+    /// the app, and the Canary build of each, which installs beside it
+    /// (NousResearch/hermes-agent apps/desktop product-identity.cjs). Each
+    /// one's executable is its display name.
+    static let hermesDesktopApps = [
+        "hermes.app", "hermes light.app", "hermes agent.app",
+        "hermes canary.app", "hermes light canary.app", "hermes agent canary.app",
+    ]
+
+    static func findHermesPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
                 "/.local/bin/hermes",
                 "/hermes.app/contents/macos/hermes",
+                "/hermes light.app/contents/macos/hermes light",
+                "/hermes agent.app/contents/macos/hermes agent",
+                "/hermes canary.app/contents/macos/hermes canary",
+                "/hermes light canary.app/contents/macos/hermes light canary",
+                "/hermes agent canary.app/contents/macos/hermes agent canary",
+                // Hermes Agent's own copy of the agent (its `agent-payload`
+                // resource), when it runs from inside the app.
+                "/hermes agent.app/contents/resources/agent-payload/",
+                "/hermes agent canary.app/contents/resources/agent-payload/",
                 "/.hermes/hermes-agent/",
             ],
             argSubstrings: [
                 "/.local/bin/hermes",
                 "/.hermes/",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    // Electron app (.dmg distribution) — packaged executable path unverified
-    // on a real machine; best-effort guess pending field report (#245).
-    private static func findZcodePids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// ZCode and the Preview build that installs beside it (zai-org/ZCode
+    /// packages/desktop/scripts/desktop-product-identity.mjs).
+    static let zcodeDesktopApps = ["zcode.app", "zcode preview.app"]
+
+    /// ZCode's Electron app runs its agent in-process. ZCode.app's executable
+    /// is Contents/MacOS/ZCode (3.1.0); its helpers live in the same bundle,
+    /// and the Preview build's in its own.
+    static func findZcodePids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
-            matchingPathSubstrings: [
-                "/zcode.app/contents/",
-            ],
-            candidatePids: candidatePids
+            matchingPathSubstrings: zcodeDesktopApps.map { "/\($0)/contents/" },
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    private static func findQwenPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// Qwen Code: npm's `@qwen-code/qwen-code`, the standalone installer's
+    /// ~/.local/lib/qwen-code (its own Node runs it; ~/.local/bin/qwen is
+    /// the launcher), and the copy Qwen Code Desktop bundles in
+    /// Contents/Resources/runtime/qwen-code (packages/desktop/src-tauri).
+    static func findQwenPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
                 "/.local/bin/qwen",
                 "/.bun/bin/qwen",
+                CLIProcessResolver.qwenStandaloneInstallMarker,
+                CLIProcessResolver.qwenDesktopRuntimeMarker,
             ],
             argSubstrings: [
                 "/@qwen-code/qwen-code/",
                 "/.qwen/",
+                CLIProcessResolver.qwenStandaloneInstallMarker,
+                CLIProcessResolver.qwenDesktopRuntimeMarker,
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    static func findKimiPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// Kimi Code's desktop app and its Preview and Canary channels
+    /// (MoonshotAI/kimi-code apps/desktop/electron-builder.config.cjs), which
+    /// run the agent inside the app.
+    static let kimiDesktopApps = ["kimi code.app", "kimi code preview.app", "kimi code canary.app"]
+
+    /// Kimi Code: the native installer's ~/.kimi-code/bin/kimi and npm's
+    /// `@moonshot-ai/kimi-code` (a Node script); the older kimi-cli from uv
+    /// (~/.local/bin/kimi, its uv tool directory).
+    static func findKimiPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
                 "/.kimi-code/bin/kimi",
                 "/.local/bin/kimi",
                 "/.local/share/uv/tools/kimi-cli/",
+                "/@moonshot-ai/kimi-code/",
             ],
             argSubstrings: [
                 "/kimi-cli/",
                 "kimi_cli",
                 "/.kimi-code/",
+                "/@moonshot-ai/kimi-code/",
             ],
-            candidatePids: candidatePids
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         )
     }
 
-    static func findGrokPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    static func findGrokPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         (candidatePids ?? ProcessTable.allProcessIds()).filter { pid in
-            guard let path = ProcessTable.executablePath(for: pid) else { return false }
-            return CLIProcessResolver.sourceMatchesExecutablePath(path, source: "grok")
+            guard let path = executablePath(pid),
+                  CLIProcessResolver.sourceMatchesExecutablePath(path, source: "grok") else { return false }
+            // Grok Build 2.0's background roles (`agent-host run`, the hook
+            // service `host-server`, the leader, `agent-host warm`) share the
+            // session binary but run no session; the service inherits the
+            // cwd of the TUI that started it, so matched by cwd one would
+            // claim a card.
+            if let args = arguments(pid), CLIProcessResolver.isGrokBackgroundInvocation(args) {
+                return false
+            }
+            return true
         }
+    }
+
+    /// Grok Build 2.0's background service, which runs every Grok session's
+    /// agent and hooks: node under the Grok home's runtime folder or running
+    /// the service's script, or a Grok binary in a background role
+    /// (`CLIProcessResolver.isGrokBackgroundInvocation`). No session's
+    /// process, and never one to signal.
+    static func isGrokBackgroundProcess(
+        _ pid: pid_t,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> Bool {
+        guard let path = executablePath(pid) else { return false }
+        if CLIProcessResolver.isGrokRuntimePath(path) { return true }
+        let args = arguments(pid) ?? []
+        if CLIProcessResolver.isGrokServiceArguments(args) { return true }
+        return CLIProcessResolver.sourceMatchesExecutablePath(path, source: "grok")
+            && CLIProcessResolver.isGrokBackgroundInvocation(args)
     }
 
     private static func findMinimaxPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
@@ -586,39 +826,119 @@ enum AgentProcessFinder {
         )
     }
 
-    static func findCopilotPids(candidatePids: [pid_t]? = nil) -> [pid_t] {
-        findPids(
-            matchingPathSubstrings: [],
-            argSubstrings: [
-                "/@github/copilot/npm-loader.js",
-                "/opt/homebrew/bin/copilot",
-            ],
-            candidatePids: candidatePids
-        )
+    /// GitHub Copilot CLI: npm's loader (`node …/@github/copilot/npm-loader.js`,
+    /// or the link npm puts on PATH, such as `/opt/homebrew/bin/copilot`) and
+    /// the native binary it starts (`…/@github/copilot-darwin-<arch>/copilot`);
+    /// Homebrew's cask (`…/Caskroom/copilot-cli/<version>/copilot`); the
+    /// install script's `~/.local/bin/copilot`, or `/usr/local/bin/copilot`
+    /// when it ran as root (gh.io/copilot-install).
+    ///
+    /// AWS's Copilot CLI is a `copilot` too, and its manual install puts it in
+    /// `/usr/local/bin` (aws.github.io/copilot-cli/docs/getting-started/install):
+    /// a binary in the install script's folders counts only signed by GitHub
+    /// (`CopilotBinary`), and a name on the command line only for node
+    /// running npm's package, which AWS's Go binary never is.
+    static func findCopilotPids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) },
+        resolvingSymlinks: (String) -> String = { ($0 as NSString).resolvingSymlinksInPath },
+        isSignedByGitHub: (String) -> Bool = { CopilotBinary.isSignedByGitHub(path: $0) }
+    ) -> [pid_t] {
+        (candidatePids ?? ProcessTable.allProcessIds()).filter { pid in
+            guard let path = executablePath(pid) else { return false }
+            let lowered = path.lowercased()
+            if lowered.contains("/caskroom/copilot-cli/") || lowered.contains("/node_modules/@github/copilot-darwin-") {
+                return true
+            }
+            if lowered.hasSuffix("/.local/bin/copilot") || lowered.hasSuffix("/usr/local/bin/copilot") {
+                return isSignedByGitHub(path)
+            }
+            guard (lowered as NSString).lastPathComponent == "node", let args = arguments(pid) else { return false }
+            return args.dropFirst().contains { argument in
+                let loweredArgument = argument.lowercased()
+                if loweredArgument.contains("/@github/copilot/npm-loader.js") { return true }
+                // The link on PATH, which is what node is handed when the
+                // loader runs by name.
+                return loweredArgument.hasSuffix("/bin/copilot")
+                    && resolvingSymlinks(argument).lowercased().contains("/node_modules/@github/copilot/")
+            }
+        }
     }
 
-    private static func findClinePids(candidatePids: [pid_t]? = nil) -> [pid_t] {
-        // Cline is a VSCode extension — it has no standalone CLI process.
-        // Do NOT monitor VSCode main process as that causes crashes.
-        // Session discovery still works via file-based scanning (taskHistory.json).
-        return []
-    }
-
-    static func findOpenCodePids(candidatePids: [pid_t]? = nil) -> [pid_t] {
+    /// The Cline CLI and Cline's desktop app. The CLI is npm's `cline`: a
+    /// node resolver (`…/node_modules/cline/bin/cline`) that runs the
+    /// compiled binary — its cached copy `…/cline/bin/.cline`, or the
+    /// platform package's `…/@cline/cli-darwin-*/bin/cline`.
+    ///
+    /// Never the VS Code extension: it runs in VS Code's own processes, and
+    /// monitoring VS Code's main process crashed it. Never Cline's Hub daemon
+    /// (`--cline-hub-daemon`): the same binary, started detached in the
+    /// folder of the client that first needed it, it hosts every CLI and
+    /// desktop session at once and outlives them all. Matched by cwd it would
+    /// stand for one session, and once launchd adopted it the orphan sweep
+    /// would SIGTERM it with every session in it (as #332 did OpenCode's
+    /// shared service). A process whose arguments can't be read is left out
+    /// for the same reason.
+    static func findClinePids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
         findPids(
             matchingPathSubstrings: [
-                "/opencode.app/contents/macos/opencode",
-                "/opencode.app/contents/macos/opencode-cli",
-                "/.opencode/bin/opencode",
+                "/node_modules/cline/bin/.cline",
+                "/node_modules/@cline/cli-",
+                "/cline.app/contents/macos/",
             ],
-            candidatePids: candidatePids
+            argSubstrings: ["/node_modules/cline/bin/cline"],
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
+        ).filter { pid in
+            guard let args = arguments(pid) else { return false }
+            return !isClineHubDaemon(arguments: args)
+        }
+    }
+
+    /// `<cline> --cline-hub-daemon --cwd …`, or run from source its
+    /// `hub/daemon/entry` script: Cline's Hub daemon.
+    static func isClineHubDaemon(arguments: [String]) -> Bool {
+        arguments.contains("--cline-hub-daemon")
+            || arguments.contains { $0.contains("/hub/daemon/entry") }
+    }
+
+    /// The desktop app of each OpenCode channel (stable, Beta, Dev), as its
+    /// lowercased bundle name.
+    static let openCodeDesktopApps = ["opencode.app", "opencode beta.app", "opencode dev.app"]
+
+    /// OpenCode's CLI: the curl install (~/.opencode/bin), npm's `@opencode/cli`
+    /// (whose platform package, e.g. `@opencode/cli-darwin-arm64`, carries the
+    /// binary), and the CLI a desktop app runs — in Contents/MacOS for the
+    /// Tauri app, in Contents/Resources (`opencode-cli`) for the Electron one.
+    static func findOpenCodePids(
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> [pid_t] {
+        let desktopCLIs = openCodeDesktopApps.flatMap { app in
+            ["/\(app)/contents/macos/opencode", "/\(app)/contents/resources/opencode-cli"]
+        }
+        return findPids(
+            matchingPathSubstrings: desktopCLIs + [
+                "/.opencode/bin/opencode",
+                "/node_modules/@opencode/cli",
+            ],
+            candidatePids: candidatePids,
+            executablePath: executablePath,
+            arguments: arguments
         ).filter { pid in
             // OpenCode 2's shared background service is the same executable as
             // the TUI and inherits the first client's cwd, so a cwd match can
             // land on it. It is not a session's process: it outlives the client
             // that spawned it, and once reparented to launchd the orphan sweep
             // would SIGTERM it — every session with it (#332).
-            guard let args = ProcessTable.getProcessArgs(pid) else { return true }
+            guard let args = arguments(pid) else { return true }
             return !isOpenCodeSharedService(arguments: args)
         }
     }
@@ -722,6 +1042,84 @@ enum AgentProcessFinder {
             }
         }
         return processes
+    }
+
+    /// Codex's app-server daemon (`CLIProcessResolver.isCodexAppServerDaemon`).
+    /// A Codex process whose arguments can't be read (another user's) could
+    /// be; `whenArgumentsUnreadable` is what it is taken for, by which mistake
+    /// costs more. The orphan sweep and the TUI finder take it for the daemon,
+    /// which must never be signalled; a card letting its process go doesn't,
+    /// as that process may be the card's own TUI.
+    static func isCodexAppServerDaemon(
+        _ pid: pid_t,
+        whenArgumentsUnreadable: Bool = true,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) }
+    ) -> Bool {
+        guard let path = executablePath(pid),
+              CLIProcessResolver.sourceMatchesExecutablePath(path, source: "codex") else { return false }
+        guard let args = arguments(pid) else { return whenArgumentsUnreadable }
+        return CLIProcessResolver.isCodexAppServerDaemon(arguments: args)
+    }
+
+    /// The processes that can be the terminal side of a thread Codex's
+    /// app-server daemon runs (`CLIProcessResolver.isCodexThreadClient`) in
+    /// `cwd`: launched there, or pointed there by `-C`, and never one with
+    /// `--worktree` (`CLIProcessResolver.codexThreadFolder`). What a card
+    /// whose hooks come from the daemon (`_ppid` 0) watches.
+    /// Homebrew's cask, the standalone package, cargo, and npm on a Node with
+    /// `process.execve` all run the native binary, which `findCodexProcesses`
+    /// doesn't match; an older Node's launcher runs it as a child, found here
+    /// instead of the launcher, so each TUI is one process. Never Desktop's
+    /// binary, a process ChatGPT's bundled binary runs for Desktop, or one
+    /// the daemon runs (a tool call, a nested `codex exec`): no TUI runs
+    /// below the daemon. Discovery doesn't use this.
+    static func findCodexThreadClientPids(
+        inCwd cwd: String,
+        candidatePids: [pid_t]? = nil,
+        executablePath: (pid_t) -> String? = { ProcessTable.executablePath(for: $0) },
+        arguments: (pid_t) -> [String]? = { ProcessTable.getProcessArgs($0) },
+        workingDirectory: (pid_t) -> String? = { ProcessTable.getCwd(for: $0) },
+        parentPid: (pid_t) -> pid_t? = { ProcessTable.parentPid(of: $0) }
+    ) -> [pid_t] {
+        (candidatePids ?? ProcessTable.allProcessIds()).filter { pid in
+            guard let path = executablePath(pid),
+                  CLIProcessResolver.sourceMatchesExecutablePath(path, source: "codex"),
+                  !isCodexExecutablePath(path),
+                  let args = arguments(pid),
+                  CLIProcessResolver.isCodexThreadClient(executablePath: path, arguments: args),
+                  let launchFolder = workingDirectory(pid),
+                  CLIProcessResolver.codexThreadFolder(arguments: args, launchFolder: launchFolder) == cwd else {
+                return false
+            }
+            if isBundledCodexCLIPath(path),
+               bundledCodexProcessRole(
+                   pid: pid, executablePath: path, parentPid: parentPid,
+                   parentExecutablePath: executablePath, arguments: arguments
+               ) != .session {
+                return false
+            }
+            return !runsUnderCodexAppServerDaemon(
+                pid, executablePath: executablePath, arguments: arguments, parentPid: parentPid
+            )
+        }
+    }
+
+    /// Whether an ancestor of `pid` is Codex's app-server daemon.
+    private static func runsUnderCodexAppServerDaemon(
+        _ pid: pid_t,
+        executablePath: (pid_t) -> String?,
+        arguments: (pid_t) -> [String]?,
+        parentPid: (pid_t) -> pid_t?
+    ) -> Bool {
+        var current = pid
+        var seen: Set<pid_t> = [pid]
+        for _ in 0..<32 {
+            guard let parent = parentPid(current), parent > 1, seen.insert(parent).inserted else { return false }
+            if isCodexAppServerDaemon(parent, executablePath: executablePath, arguments: arguments) { return true }
+            current = parent
+        }
+        return false
     }
 
     static func bundledCodexProcessRole(

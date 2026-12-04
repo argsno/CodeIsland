@@ -66,6 +66,15 @@ struct PersistedSession: Codable {
     /// The session a child card works for (`SessionSnapshot.parentSessionId`),
     /// so a restored child still never rings for its own turns.
     var parentSessionId: String? = nil
+    /// A CLI in its app's terminal (`SessionSnapshot.cliInAppTerminal`), so a
+    /// restored card is still not taken for the app's own. nil = false, as in
+    /// older files.
+    var cliInAppTerminal: Bool? = nil
+    /// A card whose hooks come from Codex's app-server daemon
+    /// (`SessionSnapshot.hooksFromAppServerDaemon`), so a restored card is
+    /// still not sent to the daemon's tmux pane. nil = false, as in older
+    /// files.
+    var hooksFromAppServerDaemon: Bool? = nil
 }
 
 enum SessionPersistence {
@@ -177,7 +186,9 @@ enum SessionPersistence {
                 reasoningEffort: s.reasoningEffort,
                 claudeDesktopSessionId: s.claudeDesktopSessionId,
                 hermesChatElsewhere: s.hermesChatElsewhere ? true : nil,
-                parentSessionId: s.parentSessionId
+                parentSessionId: s.parentSessionId,
+                cliInAppTerminal: s.cliInAppTerminal ? true : nil,
+                hooksFromAppServerDaemon: s.hooksFromAppServerDaemon ? true : nil
             )
         }
         do {
